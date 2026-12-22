@@ -186,3 +186,31 @@ def test_spending_statistics_are_cached_until_spending_changes(make_client, monk
     assert len(calls) == before + 1, "and then reused"
     exp = c.get("/v1/expenses", headers=h).json()["items"]
     assert all("anomaly" in e for e in exp)
+
+
+def test_fresh_database_survives_many_first_requests_at_once(monkeypatch, tmp_path):
+    # The browser test caught this: the first requests to a new database all tried to add
+    # the same columns at once, and one failed with "duplicate column name".
+    import threading
+
+    from ml import store
+
+    errors = []
+    for attempt in range(5):
+        monkeypatch.setenv("EXPENSES_DB_PATH", str(tmp_path / f"race{attempt}.db"))
+        store._PREPARED.clear()
+        start = threading.Barrier(8)
+
+        def first_request():
+            try:
+                start.wait()
+                store.available_months("ws_x")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=first_request) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert errors == []
