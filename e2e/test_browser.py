@@ -76,7 +76,8 @@ def test_sign_up_import_budget_and_settings(page):
 
     # Settings and sign out.
     page.get_by_role("link", name="Settings").click()
-    page.get_by_role("heading", name="Your account").wait_for()
+    page.get_by_role("heading", name="Your account", exact=True).wait_for()
     assert no_sideways_scroll(page)
+    page.get_by_role("heading", name="Delete your account").wait_for()
     page.get_by_role("button", name="Sign out").click()
     page.get_by_role("heading", name="Sign in").wait_for()
