@@ -123,7 +123,7 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 |:---|:---|:---|
 | `GET /health` | none | status, dataset rows, model ready, `demo_data`, `expenses_count` |
 | `GET /v1/categories` | none | the 10 category names |
-| `POST /v1/categorise` | none, rate-limited | category, confidence, source (`ml_tfidf_logreg` or `rule_fallback`) |
+| `POST /v1/categorise` | none, rate-limited (signed in: uses your workspace's learning) | category, confidence, source (`ml_tfidf_logreg` or `rule_fallback`) |
 | `POST /v1/receipt/parse` | none, rate-limited | parse pasted receipt text to `{merchant, date, total_ngn, vat_ngn, payment_channel}` plus a suggested category |
 | `POST /v1/anomalies` | none, rate-limited | MAD scoring against per-category baselines from the (synthetic) reference dataset |
 | `GET /v1/expenses?month=YYYY-MM&limit&offset` | viewer | stored expenses with anomaly flags |
@@ -131,11 +131,17 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 | `GET /v1/forecast?horizon_months=1..12` | viewer | spend forecast (history plus next months); 422 with fewer than 3 months of history |
 | `POST /v1/expenses` | member | add an expense (auto-categorised unless `category` is given); amounts stored as integer kobo |
 | `POST /v1/csv/import` | member | parse a bank CSV and label rows; `mapping` names your columns for an unfamiliar layout; `save: true` stores the expense rows and reports `saved_count` and `duplicate_count` (income rows wait for the money features) |
+| `PATCH /v1/expenses/{id}` | member | change an expense's category; remembered for that merchant in this workspace |
+| `GET /v1/rules`, `POST /v1/rules`, `DELETE /v1/rules/{id}` | viewer reads, member writes | the workspace's own rules ("contains BOLT -> Transport & Fuel"), up to 200 |
+| `GET /v1/learning` | viewer | corrections, rules, whether the workspace has its own model, and accuracy on its newest corrections with and without its learning |
+| `POST /v1/learning/retrain` | owner | build the workspace's own model now (needs 20 corrections) |
 | `POST /v1/receipt/photo` | member | read a JPEG or PNG receipt (base64, up to 5 MB) with OCR and parse it; 503 unless the server has OCR switched on |
 | `POST /v1/categorise/feedback` | member | save a correction in this workspace (202); only the server owner's corrections retrain the shared model |
 | `POST /v1/categorise/retrain` | server owner | retrain now from queued corrections; builds a new model and swaps it in only on success |
 
 **Accounts:** people sign up with an email and password and get a personal workspace. A business workspace can hold several people with roles: **owner** (people, API keys, closing the workspace), **member** (add, import, correct) and **viewer** (read only). Every expense and correction belongs to one workspace, and every query filters by it; asking for another workspace's data gets the same 404 as a workspace that doesn't exist. A signed-in person sends `Authorization: Bearer <session token>` and names the workspace with `X-Workspace-Id`. Scripts use a workspace API key (`X-API-Key: etk_...`, made by an owner, shown once, stored only as a hash), which acts on its own workspace with member rights. Account endpoints are under `/v1/auth`, `/v1/me`, `/v1/workspaces` and `/v1/invites`; platform admins (`EXPENSE_ADMIN_EMAILS`) get `/v1/admin`. Emails (confirm address, reset password, invitations) wait in an outbox until SMTP is set (`EXPENSE_SMTP_*`); `python -m ml.mail pending` prints them on a laptop.
+
+**Categories that learn per workspace:** a workspace's own rules come first, then merchants it has corrected before, then its own model (built from the shared training rows plus its corrections once it has 20), then the shared model. Nothing one workspace teaches reaches another. The shared model learns only from the server owner's corrections.
 
 **Upgrading a single-user install:** expenses saved before accounts sit in a "Before accounts" workspace. `EXPENSE_API_KEY` still opens that workspace (and only that one) so old scripts keep working. Sign up, then run `python -m ml.admin claim-legacy you@example.com` to see those expenses in your account, and remove `EXPENSE_API_KEY` when nothing uses it.
 
