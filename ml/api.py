@@ -15,7 +15,7 @@ import pandas as pd
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
 from ml.analytics import detect_spending_anomalies, forecast_category_spend
@@ -25,7 +25,8 @@ from ml import store
 from ml.data import CATEGORIES, generate_ngn_expenses_dataset
 from ml.account_api import router as account_router
 from ml.accounts import LEGACY_WORKSPACE_ID, AccountError
-from ml import learning
+from ml import learning, money, xlsx
+from ml.exporting import rows_to_csv
 from ml.auth import Principal, can_own, can_read, can_write, get_control_plane, maybe_read, reset_control_planes
 from ml.security import limiter, rate_limit_default, rate_limit_feedback
 from ml.ingestion import (
@@ -312,15 +313,17 @@ def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can
         "transactions": enriched,
     }
     if req.save:
-        expenses = []
+        expenses, income = [], []
         for r, fp in zip(enriched, fingerprint_rows(enriched)):
-            if r["tx_type"] != "expense":
-                continue  # income arrives with the money features (rebuild plan, stage 5)
-            expenses.append({**r, "fingerprint": fp, "category_source": r["source"],
-                             "category_confidence": r["confidence"]})
+            if r["tx_type"] == "income":
+                income.append({**r, "fingerprint": fp})
+            else:
+                expenses.append({**r, "fingerprint": fp, "category_source": r["source"],
+                                 "category_confidence": r["confidence"]})
         saved, duplicates = store.insert_imported(who.ws, expenses)
+        inc_saved, inc_dupes = store.insert_imported_income(who.ws, income)
         out.update(saved_count=saved, duplicate_count=duplicates,
-                   income_rows_not_saved=len(enriched) - len(expenses))
+                   income_saved_count=inc_saved, income_duplicate_count=inc_dupes)
     return out
 
 
@@ -392,12 +395,13 @@ def list_expenses(
     month: str | None = Query(None, pattern=MONTH_RE),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    tag: str | None = Query(None, max_length=40),
     who: Principal = Depends(can_read),
 ) -> dict[str, Any]:
     from ml.analytics import compute_category_mad_stats
 
     _get_state()
-    items, total = store.list_expenses(who.ws, month, limit, offset)
+    items, total = store.list_expenses(who.ws, month, limit, offset, tag=tag)
     if items:
         stats = compute_category_mad_stats(_store_df(who.ws))
         scored = detect_spending_anomalies(pd.DataFrame(items), z_threshold=2.5, reference_stats=stats)
@@ -418,6 +422,12 @@ class ExpenseCreate(BaseModel):
     channel: str = Field(default="POS", max_length=20)
     bank: str = Field(default="", max_length=60)
     category: Category | None = None
+    tag: str = Field(default="", max_length=40, description="Optional project or tag, e.g. 'Lekki office'")
+
+    @field_validator("tag")
+    @classmethod
+    def _tag(cls, v: str) -> str:
+        return " ".join(v.split())
 
     @field_validator("date")
     @classmethod
@@ -453,8 +463,9 @@ def create_expense(req: ExpenseCreate, who: Principal = Depends(can_write)) -> d
     row = store.insert_expense(
         who.ws, date=req.date.isoformat(), merchant=req.merchant, narration=req.narration, channel=req.channel,
         bank=req.bank, amount_ngn=req.amount_ngn, category=category, category_source=source,
-        category_confidence=conf,
+        category_confidence=conf, tag=req.tag,
     )
+    row["budget_alert"] = money.check_budget(who.ws, category, req.date.isoformat()[:7])
     scored = detect_spending_anomalies(
         pd.DataFrame([row]), z_threshold=2.5, reference_stats=compute_category_mad_stats(_store_df(who.ws))
     ).iloc[0]
@@ -471,10 +482,10 @@ def get_summary(
     month: str | None = Query(None, pattern=MONTH_RE), who: Principal = Depends(can_read)
 ) -> dict[str, Any]:
     _get_state()
-    months = store.available_months(who.ws)
+    months = sorted(set(store.available_months(who.ws)) | set(store.income_months(who.ws)), reverse=True)
     month = month or (months[0] if months else None)
     if month is None:
-        return {"month": None, "demo_data": False, "available_months": [], "total_ngn": 0, "count": 0, "by_category": [],
+        return {"month": None, "demo_data": False, "available_months": [], "income_ngn": 0, "net_ngn": 0, "total_ngn": 0, "count": 0, "by_category": [],
                 "previous_month": None, "previous_total_ngn": None, "change_pct": None}
     total_k, count, cats = store.month_totals(who.ws, month)
     prev_dt = (dt.date.fromisoformat(month + "-01") - dt.timedelta(days=1))
@@ -484,6 +495,8 @@ def get_summary(
     return {
         "month": month,
         "demo_data": store.has_seed_rows(who.ws),
+        "income_ngn": store.month_income_kobo(who.ws, month) / 100,
+        "net_ngn": (store.month_income_kobo(who.ws, month) - total_k) / 100,
         "available_months": months,
         "total_ngn": total_k / 100,
         "count": count,
@@ -574,3 +587,104 @@ def learning_retrain(who: Principal = Depends(can_own)) -> Any:
     if result["status"] in codes:
         return JSONResponse(result, status_code=codes[result["status"]])
     return result
+
+
+# ---- money: income, budgets, monthly summary, export ----------------------------------------
+
+
+class IncomeCreate(BaseModel):
+    date: dt.date
+    source: str = Field(default="", max_length=120, description="Who paid you")
+    narration: str = Field(..., min_length=1, max_length=500)
+    amount_ngn: float = Field(..., gt=0, le=1e10)
+    bank: str = Field(default="", max_length=60)
+    tag: str = Field(default="", max_length=40)
+
+    _date_ok = field_validator("date")(ExpenseCreate._not_future.__func__)  # type: ignore[attr-defined]
+    _amount_ok = field_validator("amount_ngn")(ExpenseCreate._two_dp.__func__)  # type: ignore[attr-defined]
+
+
+class BudgetSet(BaseModel):
+    monthly_ngn: float = Field(..., gt=0, le=1e10)
+
+
+def _this_month() -> str:
+    return dt.date.today().strftime("%Y-%m")
+
+
+@app.delete("/v1/expenses/{exp_id}", status_code=204, dependencies=[Depends(rate_limit_default)])
+def delete_expense(exp_id: str, who: Principal = Depends(can_write)) -> None:
+    if len(exp_id) > 60 or not store.delete_expense(who.ws, exp_id):
+        raise HTTPException(404, "Expense not found")
+
+
+@app.post("/v1/income", status_code=201, dependencies=[Depends(rate_limit_default)])
+def add_income(req: IncomeCreate, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    return store.insert_income(who.ws, date=req.date.isoformat(), source=req.source, narration=req.narration,
+                               bank=req.bank, amount_ngn=req.amount_ngn, tag=" ".join(req.tag.split()))
+
+
+@app.get("/v1/income")
+def list_income(
+    month: str | None = Query(None, pattern=MONTH_RE),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    who: Principal = Depends(can_read),
+) -> dict[str, Any]:
+    items, total = store.list_income(who.ws, month, limit, offset)
+    return {"items": items, "total": total}
+
+
+@app.delete("/v1/income/{inc_id}", status_code=204, dependencies=[Depends(rate_limit_default)])
+def delete_income(inc_id: str, who: Principal = Depends(can_write)) -> None:
+    if len(inc_id) > 60 or not store.delete_income(who.ws, inc_id):
+        raise HTTPException(404, "Income not found")
+
+
+@app.get("/v1/budgets")
+def get_budgets(month: str | None = Query(None, pattern=MONTH_RE), who: Principal = Depends(can_read)) -> dict[str, Any]:
+    month = month or _this_month()
+    return {"month": month, "budgets": money.budget_status(who.ws, month)}
+
+
+@app.put("/v1/budgets/{category}", dependencies=[Depends(rate_limit_default)])
+def set_budget(category: str, req: BudgetSet, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    if category not in CATEGORIES:
+        raise HTTPException(404, "No such category")
+    store.set_budget(who.ws, category, req.monthly_ngn)
+    return {"category": category, "monthly_ngn": req.monthly_ngn}
+
+
+@app.delete("/v1/budgets/{category}", status_code=204)
+def delete_budget(category: str, who: Principal = Depends(can_write)) -> None:
+    if not store.delete_budget(who.ws, category):
+        raise HTTPException(404, "No budget for that category")
+
+
+@app.get("/v1/summary/monthly")
+def monthly_summary(month: str | None = Query(None, pattern=MONTH_RE), who: Principal = Depends(can_read)) -> dict[str, Any]:
+    """The month in one place: spent, income, left over, top categories, budgets, tags, and the email text."""
+    month = month or money.previous_month()
+    s = money.monthly_summary(who.ws, month)
+    s["email_text"] = money.summary_text(who.workspace.name, s)
+    return s
+
+
+@app.get("/v1/export", dependencies=[Depends(rate_limit_default)])
+def export_expenses(
+    format: Literal["csv", "xlsx"] = Query("csv"),
+    month: str | None = Query(None, pattern=MONTH_RE),
+    who: Principal = Depends(can_read),
+) -> Response:
+    """Download expenses as CSV or Excel. Text is written so no cell can run as a formula."""
+    columns = ["date", "merchant", "narration", "category", "amount_ngn", "channel", "bank", "tag", "category_source"]
+    rows = store.expenses_for_export(who.ws, month)
+    name = f"expenses-{month or 'all'}"
+    if format == "xlsx":
+        return Response(
+            xlsx.workbook(rows, columns),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'},
+        )
+    return Response(rows_to_csv(rows, columns), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})

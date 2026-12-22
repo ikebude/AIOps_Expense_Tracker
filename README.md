@@ -135,6 +135,12 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 | `GET /v1/rules`, `POST /v1/rules`, `DELETE /v1/rules/{id}` | viewer reads, member writes | the workspace's own rules ("contains BOLT -> Transport & Fuel"), up to 200 |
 | `GET /v1/learning` | viewer | corrections, rules, whether the workspace has its own model, and accuracy on its newest corrections with and without its learning |
 | `POST /v1/learning/retrain` | owner | build the workspace's own model now (needs 20 corrections) |
+| `DELETE /v1/expenses/{id}` | member | delete an expense |
+| `POST /v1/income`, `GET /v1/income`, `DELETE /v1/income/{id}` | member writes, viewer reads | money in; imported statements save credit rows here too |
+| `GET /v1/budgets`, `PUT /v1/budgets/{category}`, `DELETE /v1/budgets/{category}` | viewer reads, member writes | monthly budget per category with spent, left and status; adding an expense returns a `budget_alert` at 80% and 100%, and owners and members get one email per level per month |
+| `GET /v1/summary/monthly?month=YYYY-MM` | viewer | spent, income, left over, top categories, budgets, tags and the summary email's text |
+| `GET /v1/export?format=csv|xlsx&month=YYYY-MM` | viewer | download expenses; text is written so no cell can run as a formula |
+| `POST /v1/me/summary-emails` | signed in | monthly summary and budget alert emails on or off |
 | `POST /v1/receipt/photo` | member | read a JPEG or PNG receipt (base64, up to 5 MB) with OCR and parse it; 503 unless the server has OCR switched on |
 | `POST /v1/categorise/feedback` | member | save a correction in this workspace (202); only the server owner's corrections retrain the shared model |
 | `POST /v1/categorise/retrain` | server owner | retrain now from queued corrections; builds a new model and swaps it in only on success |
@@ -142,6 +148,8 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 **Accounts:** people sign up with an email and password and get a personal workspace. A business workspace can hold several people with roles: **owner** (people, API keys, closing the workspace), **member** (add, import, correct) and **viewer** (read only). Every expense and correction belongs to one workspace, and every query filters by it; asking for another workspace's data gets the same 404 as a workspace that doesn't exist. A signed-in person sends `Authorization: Bearer <session token>` and names the workspace with `X-Workspace-Id`. Scripts use a workspace API key (`X-API-Key: etk_...`, made by an owner, shown once, stored only as a hash), which acts on its own workspace with member rights. Account endpoints are under `/v1/auth`, `/v1/me`, `/v1/workspaces` and `/v1/invites`; platform admins (`EXPENSE_ADMIN_EMAILS`) get `/v1/admin`. Emails (confirm address, reset password, invitations) wait in an outbox until SMTP is set (`EXPENSE_SMTP_*`); `python -m ml.mail pending` prints them on a laptop.
 
 **Categories that learn per workspace:** a workspace's own rules come first, then merchants it has corrected before, then its own model (built from the shared training rows plus its corrections once it has 20), then the shared model. Nothing one workspace teaches reaches another. The shared model learns only from the server owner's corrections.
+
+**Money features:** income, a budget per category, alerts at 80% and 100% of a budget, tags (projects) on expenses, CSV and Excel export, and a monthly summary email. Send last month's summaries on the 1st with `python -m ml.money monthly` (for example from cron: `0 7 1 * *`).
 
 **Upgrading a single-user install:** expenses saved before accounts sit in a "Before accounts" workspace. `EXPENSE_API_KEY` still opens that workspace (and only that one) so old scripts keep working. Sign up, then run `python -m ml.admin claim-legacy you@example.com` to see those expenses in your account, and remove `EXPENSE_API_KEY` when nothing uses it.
 

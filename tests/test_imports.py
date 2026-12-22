@@ -79,7 +79,7 @@ def test_import_and_save_twice_saves_once(make_client):
     h = _signup(c)
     body = {"csv_text": (FIX / "gtbank.csv").read_text(encoding="utf-8"), "save": True}
     first = c.post("/v1/csv/import", json=body, headers=h).json()
-    assert (first["saved_count"], first["duplicate_count"], first["income_rows_not_saved"]) == (2, 0, 1)
+    assert (first["saved_count"], first["duplicate_count"], first["income_saved_count"]) == (2, 0, 1)
     again = c.post("/v1/csv/import", json=body, headers=h).json()
     assert (again["saved_count"], again["duplicate_count"]) == (0, 2)
     listed = c.get("/v1/expenses", headers=h).json()
