@@ -126,15 +126,19 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 | `POST /v1/categorise` | none, rate-limited | category, confidence, source (`ml_tfidf_logreg` or `rule_fallback`) |
 | `POST /v1/receipt/parse` | none, rate-limited | parse pasted receipt text to `{merchant, date, total_ngn, vat_ngn, payment_channel}` plus a suggested category |
 | `POST /v1/anomalies` | none, rate-limited | MAD scoring against per-category baselines from the (synthetic) reference dataset |
-| `GET /v1/expenses?month=YYYY-MM&limit&offset` | none | stored expenses with anomaly flags |
-| `GET /v1/summary?month=YYYY-MM` | none | month total, per-category totals, change vs previous month |
-| `GET /v1/forecast?horizon_months=1..12` | none | spend forecast (history plus next months); 422 with fewer than 3 months of history |
-| `POST /v1/expenses` | `X-API-Key` | add an expense (auto-categorised unless `category` is given); amounts stored as integer kobo |
-| `POST /v1/csv/import` | `X-API-Key` | parse a bank CSV and label rows (does not store them) |
-| `POST /v1/categorise/feedback` | `X-API-Key` | queue a correction (202); a background retrain is scheduled when `FEEDBACK_BATCH_SIZE` corrections are pending |
-| `POST /v1/categorise/retrain` | `X-API-Key` | retrain now from queued corrections; builds a new model and swaps it in only on success |
+| `GET /v1/expenses?month=YYYY-MM&limit&offset` | viewer | stored expenses with anomaly flags |
+| `GET /v1/summary?month=YYYY-MM` | viewer | month total, per-category totals, change vs previous month |
+| `GET /v1/forecast?horizon_months=1..12` | viewer | spend forecast (history plus next months); 422 with fewer than 3 months of history |
+| `POST /v1/expenses` | member | add an expense (auto-categorised unless `category` is given); amounts stored as integer kobo |
+| `POST /v1/csv/import` | member | parse a bank CSV and label rows (does not store them) |
+| `POST /v1/categorise/feedback` | member | save a correction in this workspace (202); only the server owner's corrections retrain the shared model |
+| `POST /v1/categorise/retrain` | server owner | retrain now from queued corrections; builds a new model and swaps it in only on success |
 
-**Auth model:** single-user. Write and import endpoints need the `EXPENSE_API_KEY` secret in an `X-API-Key` header. If it is not configured those endpoints return 503 (fail closed); a wrong key returns 401. Reads are open, so anyone who can reach the API can list stored expenses: keep it on localhost or behind your own access control if it holds real data. This is not multi-user auth. Rate limits are in-process per client IP (`RATE_LIMIT_PER_MINUTE`, `FEEDBACK_RATE_LIMIT_PER_MINUTE`); behind a reverse proxy the client IP is the proxy, so rate-limit at the proxy as well. The Docker image starts uvicorn with `--no-proxy-headers` so a spoofed `X-Forwarded-For` cannot dodge the limit; if you run a trusted proxy in front and want real client IPs, replace that flag with `--forwarded-allow-ips <proxy-ip>`. CORS allows only `ALLOWED_ORIGINS`. All variables are listed in `.env.example`.
+**Accounts:** people sign up with an email and password and get a personal workspace. A business workspace can hold several people with roles: **owner** (people, API keys, closing the workspace), **member** (add, import, correct) and **viewer** (read only). Every expense and correction belongs to one workspace, and every query filters by it; asking for another workspace's data gets the same 404 as a workspace that doesn't exist. A signed-in person sends `Authorization: Bearer <session token>` and names the workspace with `X-Workspace-Id`. Scripts use a workspace API key (`X-API-Key: etk_...`, made by an owner, shown once, stored only as a hash), which acts on its own workspace with member rights. Account endpoints are under `/v1/auth`, `/v1/me`, `/v1/workspaces` and `/v1/invites`; platform admins (`EXPENSE_ADMIN_EMAILS`) get `/v1/admin`. Emails (confirm address, reset password, invitations) wait in an outbox until SMTP is set (`EXPENSE_SMTP_*`); `python -m ml.mail pending` prints them on a laptop.
+
+**Upgrading a single-user install:** expenses saved before accounts sit in a "Before accounts" workspace. `EXPENSE_API_KEY` still opens that workspace (and only that one) so old scripts keep working. Sign up, then run `python -m ml.admin claim-legacy you@example.com` to see those expenses in your account, and remove `EXPENSE_API_KEY` when nothing uses it.
+
+Rate limits are in-process per client IP (`RATE_LIMIT_PER_MINUTE`, `FEEDBACK_RATE_LIMIT_PER_MINUTE`, `AUTH_RATE_LIMIT_PER_MINUTE`); behind a reverse proxy the client IP is the proxy, so rate-limit at the proxy as well. The Docker image starts uvicorn with `--no-proxy-headers` so a spoofed `X-Forwarded-For` cannot dodge the limit; if you run a trusted proxy in front and want real client IPs, replace that flag with `--forwarded-allow-ips <proxy-ip>`. CORS allows only `ALLOWED_ORIGINS`. All variables are listed in `.env.example`.
 
 The per-category `ci80_*` fields in the forecast are +/-1.28 sigma of in-sample residuals, not a calibrated prediction interval.
 

@@ -15,9 +15,9 @@ def _still_sane(c):
     assert r["category"] == "Feeding & Groceries"
 
 
-def test_feedback_disabled_without_key(make_client):
+def test_feedback_refused_without_a_configured_key(make_client):
     c = make_client()
-    assert c.post("/v1/categorise/feedback", json=FB, headers=KEY).status_code == 503
+    assert c.post("/v1/categorise/feedback", json=FB, headers=KEY).status_code == 401
 
 
 def test_feedback_requires_correct_key(make_client):
@@ -69,8 +69,9 @@ def test_input_bounds(make_client):
     c = make_client()
     assert c.post("/v1/categorise", json={"narration": "x" * 501}).status_code == 422
     assert c.post("/v1/receipt/parse", json={"raw_text": "x" * 10_001}).status_code == 422
-    assert c.get("/v1/forecast?horizon_months=0").status_code == 422
-    assert c.get("/v1/forecast?horizon_months=13").status_code == 422
+    c2 = make_client(EXPENSE_API_KEY="s3cret")
+    assert c2.get("/v1/forecast?horizon_months=0", headers=KEY).status_code == 422
+    assert c2.get("/v1/forecast?horizon_months=13", headers=KEY).status_code == 422
     tx = {"category": "Miscellaneous", "amount_ngn": -5}
     assert c.post("/v1/anomalies", json={"transactions": [tx]}).status_code == 422
 

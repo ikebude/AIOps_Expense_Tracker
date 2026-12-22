@@ -2,7 +2,7 @@ import { describe, test, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from './App'
-import { setApiKey } from './lib/api'
+import { clearSession } from './lib/api'
 
 const CATS = ['Feeding & Groceries', 'Miscellaneous']
 const row = (o = {}) => ({
@@ -15,11 +15,12 @@ const summary = (o = {}) => ({
   by_category: [{ category: 'Feeding & Groceries', total_ngn: 12000, count: 1 }],
   previous_month: '2026-01', previous_total_ngn: 10000, change_pct: 20, ...o,
 })
+const WS = [{ id: 'ws_aaaaaaaaaaaaaaaa', name: 'Personal', kind: 'personal', role: 'owner', suspended: false }]
 const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data })
 
 function mockApi(over = {}) {
   const routes = {
-    'GET /health': () => json({ status: 'ok', demo_data: false, expenses_count: 1 }),
+    'GET /v1/me': () => json({ user: { id: 1, email: 'ada@example.com', is_admin: false, email_verified: true }, workspaces: WS }),
     'GET /v1/categories': () => json({ categories: CATS }),
     'GET /v1/summary': () => json(summary()),
     'GET /v1/expenses': () => json({ items: [row()], total: 1 }),
@@ -39,11 +40,13 @@ function mockApi(over = {}) {
 beforeEach(() => {
   document.documentElement.removeAttribute('data-theme')
   try { localStorage.clear() } catch { /* ignore */ }
+  sessionStorage.clear()
+  sessionStorage.setItem('et_session', 'tok123')
   vi.stubGlobal('matchMedia', (q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }))
 })
 afterEach(() => {
   vi.unstubAllGlobals()
-  setApiKey('')
+  clearSession()
 })
 
 describe('App', () => {
@@ -62,7 +65,7 @@ describe('App', () => {
 
   test('500 shows error and Retry refetches', async () => {
     let fail = true
-    mockApi({ 'GET /health': () => (fail ? json({ detail: 'boom' }, 500) : json({ status: 'ok', demo_data: false })) })
+    mockApi({ 'GET /v1/summary': () => (fail ? json({ detail: 'boom' }, 500) : json(summary())) })
     render(<App />)
     expect(await screen.findByRole('alert')).toHaveTextContent('boom')
     fail = false
@@ -112,17 +115,71 @@ describe('App', () => {
     expect(await screen.findByText('Invalid or missing API key')).toBeInTheDocument()
   })
 
-  test('typed API key is sent as X-API-Key', async () => {
+  test('requests carry the session and the chosen workspace', async () => {
     const f = mockApi({ 'POST /v1/expenses': () => json(row({ id: 'E3' }), 201) })
     render(<App />)
     await screen.findAllByText('SHOPRITE')
-    await userEvent.type(screen.getByLabelText(/API key/), 'k123')
     await userEvent.type(screen.getByLabelText('Narration'), 'Lunch')
     await userEvent.type(screen.getByLabelText('Amount (₦)'), '50')
     await userEvent.click(screen.getByRole('button', { name: 'Add expense' }))
     await screen.findByText('Expense added')
     const post = f.mock.calls.find(([, o]) => o?.method === 'POST')
-    expect(post[1].headers['X-API-Key']).toBe('k123')
+    expect(post[1].headers.Authorization).toBe('Bearer tok123')
+    expect(post[1].headers['X-Workspace-Id']).toBe('ws_aaaaaaaaaaaaaaaa')
+    expect(post[1].headers['X-API-Key']).toBeUndefined()
+  })
+
+  test('without a session the sign-in form shows and signing in loads expenses', async () => {
+    sessionStorage.clear()
+    const f = mockApi({
+      'POST /v1/auth/login': () => json({ token: 'newtok', user: { id: 1, email: 'ada@example.com' }, workspaces: WS }),
+    })
+    render(<App />)
+    expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Email'), 'ada@example.com')
+    await userEvent.type(screen.getByLabelText('Password'), 'correct horse battery')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect((await screen.findAllByText('SHOPRITE')).length).toBeGreaterThan(0)
+    expect(sessionStorage.getItem('et_session')).toBe('newtok')
+    const list = f.mock.calls.find(([u]) => String(u).includes('/v1/expenses'))
+    expect(list[1].headers.Authorization).toBe('Bearer newtok')
+  })
+
+  test('wrong password shows the message from the server', async () => {
+    sessionStorage.clear()
+    mockApi({ 'POST /v1/auth/login': () => json({ detail: 'Email or password is wrong.' }, 401) })
+    render(<App />)
+    await userEvent.type(screen.getByLabelText('Email'), 'ada@example.com')
+    await userEvent.type(screen.getByLabelText('Password'), 'nope-nope-nope')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Email or password is wrong.')
+  })
+
+  test('an expired session goes back to sign-in', async () => {
+    mockApi({ 'GET /v1/me': () => json({ detail: 'Session expired or invalid' }, 401) })
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
+    expect(sessionStorage.getItem('et_session')).toBeNull()
+  })
+
+  test('signing out clears the session', async () => {
+    mockApi({ 'POST /v1/auth/logout': () => ({ ok: true, status: 204, json: async () => null }) })
+    render(<App />)
+    await screen.findAllByText('SHOPRITE')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
+    expect(sessionStorage.getItem('et_session')).toBeNull()
+  })
+
+  test('several workspaces get a picker', async () => {
+    const two = [...WS, { id: 'ws_bbbbbbbbbbbbbbbb', name: "Ada's Shop", kind: 'business', role: 'owner', suspended: false }]
+    const f = mockApi({ 'GET /v1/me': () => json({ user: { id: 1, email: 'ada@example.com' }, workspaces: two }) })
+    render(<App />)
+    await screen.findAllByText('SHOPRITE')
+    await userEvent.selectOptions(screen.getByLabelText('Workspace'), 'ws_bbbbbbbbbbbbbbbb')
+    await waitFor(() =>
+      expect(f.mock.calls.some(([u, o]) => String(u).includes('/v1/expenses') && o.headers['X-Workspace-Id'] === 'ws_bbbbbbbbbbbbbbbb')).toBe(true),
+    )
   })
 
   test('receipt parse prefills amount and merchant', async () => {
@@ -168,7 +225,7 @@ describe('App', () => {
   })
 
   test('demo pill shows only when API says demo data', async () => {
-    mockApi({ 'GET /health': () => json({ status: 'ok', demo_data: true }) })
+    mockApi({ 'GET /v1/summary': () => json(summary({ demo_data: true })) })
     render(<App />)
     expect(await screen.findByText('Demo data (synthetic)')).toBeInTheDocument()
   })

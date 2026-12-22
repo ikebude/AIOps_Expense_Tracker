@@ -26,12 +26,15 @@ class Settings:
     api_key: str
     allowed_origins: list[str]
     db_path: Path
+    control_db_path: Path
     model_path: Path
     dataset_path: Path
     demo_data: bool
     rate_limit_per_minute: int
     feedback_rate_limit_per_minute: int
     feedback_batch_size: int
+    allow_signup: bool
+    auth_rate_limit_per_minute: int
 
 
 def get_settings() -> Settings:
@@ -41,6 +44,7 @@ def get_settings() -> Settings:
         api_key=os.environ.get("EXPENSE_API_KEY", ""),
         allowed_origins=[o.strip() for o in origins.split(",") if o.strip()],
         db_path=_path("EXPENSES_DB_PATH", "data/expenses.db"),
+        control_db_path=_path("CONTROL_DB_PATH", "data/control.db"),
         model_path=_path("MODEL_PATH", "models/categoriser.joblib"),
         dataset_path=_path("DATASET_PATH", "data/ngn_expenses_labelled.csv"),
         # Owner decision: synthetic demo rows load only when DEMO_DATA=1 (off by default).
@@ -48,6 +52,8 @@ def get_settings() -> Settings:
         rate_limit_per_minute=_int("RATE_LIMIT_PER_MINUTE", 60),
         feedback_rate_limit_per_minute=_int("FEEDBACK_RATE_LIMIT_PER_MINUTE", 10),
         feedback_batch_size=_int("FEEDBACK_BATCH_SIZE", 20),
+        allow_signup=os.environ.get("ALLOW_SIGNUP", "1").strip().lower() not in ("0", "false", "no"),
+        auth_rate_limit_per_minute=_int("AUTH_RATE_LIMIT_PER_MINUTE", 10),
     )
 
 
@@ -57,10 +63,12 @@ MIN_API_KEY_LENGTH = 24
 def check_settings(settings: Settings) -> list[str]:
     """Plain-language warnings about risky settings, logged once at startup."""
     warnings: list[str] = []
-    if not settings.api_key:
-        warnings.append("EXPENSE_API_KEY is empty, so all writes are switched off (HTTP 503).")
-    elif len(settings.api_key) < MIN_API_KEY_LENGTH:
+    if settings.api_key and len(settings.api_key) < MIN_API_KEY_LENGTH:
         warnings.append(f"EXPENSE_API_KEY is shorter than {MIN_API_KEY_LENGTH} characters; use a long random key.")
+    if settings.api_key:
+        warnings.append(
+            "EXPENSE_API_KEY is set: it opens the pre-accounts workspace. Move to accounts and remove it when you can."
+        )
     if "*" in settings.allowed_origins:
         warnings.append("ALLOWED_ORIGINS contains '*'; list the real web address instead.")
     if settings.demo_data:
