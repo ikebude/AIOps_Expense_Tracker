@@ -243,6 +243,18 @@ def all_expenses(ws: str) -> list[dict[str, Any]]:
     return [_row_to_expense(r) for r in rows]
 
 
+def category_fingerprint(ws: str) -> tuple:
+    """A cheap summary (count and kobo per category) that changes whenever the
+    per-category spending statistics could change. Used to cache those statistics."""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT category, COUNT(*), SUM(amount_kobo) FROM expenses WHERE workspace_id = ?"
+            " GROUP BY category ORDER BY category",
+            (ws,),
+        ).fetchall()
+    return tuple(tuple(r) for r in rows)
+
+
 def available_months(ws: str) -> list[str]:
     with connect() as c:
         rows = c.execute(

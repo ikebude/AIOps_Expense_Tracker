@@ -29,6 +29,12 @@ jobs:
         run: git diff --exit-code -- reports/metrics.json data/ngn_expenses_labelled.csv
       - name: Tests
         run: pytest -q
+      - name: Speed check (5,000 expenses)
+        run: python -m ml.speed --check --out /tmp/speed.json
+      - name: Known security problems in Python packages
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit -r requirements.txt
 
   frontend:
     runs-on: ubuntu-latest
@@ -86,3 +92,21 @@ jobs:
       - name: Logs on failure
         if: failure()
         run: tail -n 100 /tmp/e2e/api.log /tmp/e2e/web.log
+
+  web-image:
+    runs-on: ubuntu-latest
+    needs: [frontend]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - name: Build the web app image
+        run: docker build -f Dockerfile.web -t expense-web .
+      - name: Check its security headers
+        run: |
+          docker run -d --name web -p 8080:80 -e API_ORIGIN=https://api.example.com expense-web
+          for i in $(seq 1 20); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
+          curl -fsSI http://127.0.0.1:8080/ | tee /tmp/h.txt
+          grep -qi "content-security-policy:.*connect-src 'self' https://api.example.com" /tmp/h.txt
+          grep -qi "x-frame-options: DENY" /tmp/h.txt
+          grep -qi "x-content-type-options: nosniff" /tmp/h.txt
+          if grep -qi "^server: nginx/" /tmp/h.txt; then echo "nginx version is showing"; exit 1; fi
+          curl -fsS http://127.0.0.1:8080/some/page | grep -q '<div id="root">'

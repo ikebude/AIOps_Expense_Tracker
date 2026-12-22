@@ -156,6 +156,20 @@ export async function downloadExport(format = 'csv', month) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+// Everything in a workspace as one JSON file (owners only).
+export async function downloadWorkspaceData(ws) {
+  const res = await fetch(`${API_BASE}/v1/workspaces/${enc(ws)}/data`, { headers: authHeaders() })
+  if (!res.ok) throw new ApiError(res.status, `Download failed (${res.status})`)
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `workspace-${ws}.json`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 // Workspace settings
 export const listMembers = (ws) => request(`/v1/workspaces/${enc(ws)}/members`)
 export const addMember = (ws, email, role) => request(`/v1/workspaces/${enc(ws)}/members`, { method: 'POST', body: { email, role } })
@@ -171,3 +185,5 @@ export const closeWorkspace = (ws, confirmName) =>
 export const changePassword = (current, next) =>
   request('/v1/me/password', { method: 'POST', body: { current_password: current, new_password: next } })
 export const setSummaryEmails = (on) => request('/v1/me/summary-emails', { method: 'POST', body: { on } })
+export const deleteAccount = (password) =>
+  request('/v1/me/delete', { method: 'POST', body: { password, confirm: 'DELETE' } })

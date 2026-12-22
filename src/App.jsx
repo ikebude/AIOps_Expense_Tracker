@@ -345,6 +345,7 @@ export default function App() {
               refreshWorkspaces()
               goto('overview')
             }}
+            onAccountDeleted={signedOut}
           />
         )
       default:

@@ -198,6 +198,40 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(closed).toHaveBeenCalled())
   })
 
+  test('deleting the account needs the password and the word DELETE', async () => {
+    const deleted = vi.fn()
+    let sent = null
+    mockApi({
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/members': () => json({ members: [] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/invites': () => json({ invites: [] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/api-keys': () => json({ api_keys: [] }),
+      'POST /v1/me/delete': (o) => {
+        sent = body(o)
+        return json({ detail: 'Your account is deleted.', workspaces_deleted: 1, expenses_deleted: 3 })
+      },
+    })
+    render(
+      <SettingsPage workspace={WS} me={ME} onWorkspaceCreated={vi.fn()} onWorkspaceClosed={vi.fn()} onAccountDeleted={deleted} />,
+    )
+    const btn = screen.getByRole('button', { name: 'Delete my account' })
+    expect(btn).toBeDisabled()
+    await userEvent.type(screen.getByLabelText('Your password'), 'correct horse battery')
+    await userEvent.type(screen.getByLabelText('Type DELETE to confirm'), 'DELETE')
+    await userEvent.click(btn)
+    await waitFor(() => expect(deleted).toHaveBeenCalled())
+    expect(sent).toEqual({ password: 'correct horse battery', confirm: 'DELETE' })
+  })
+
+  test('owners can download all their data', () => {
+    mockApi({
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/members': () => json({ members: [] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/invites': () => json({ invites: [] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/api-keys': () => json({ api_keys: [] }),
+    })
+    render(<SettingsPage workspace={WS} me={ME} onWorkspaceCreated={vi.fn()} onWorkspaceClosed={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Download all data' })).toBeInTheDocument()
+  })
+
   test('members of a personal workspace see no people or close sections', () => {
     render(
       <SettingsPage workspace={{ ...WS, kind: 'personal', role: 'member' }} me={ME} onWorkspaceCreated={vi.fn()} onWorkspaceClosed={vi.fn()} />,
@@ -205,5 +239,6 @@ describe('SettingsPage', () => {
     expect(screen.queryByRole('heading', { name: 'People' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'API keys' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Close this workspace' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Download all data' })).toBeNull()
   })
 })

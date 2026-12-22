@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from collections import OrderedDict
 import datetime as dt
 import logging
 import threading
@@ -98,6 +99,32 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+from ml.bodylimit import BodySizeLimit  # noqa: E402
+
+# Small JSON everywhere (64 KB); larger limits only where a request carries a statement, a batch or a photo.
+app.add_middleware(
+    BodySizeLimit,
+    max_bytes=64 * 1024,
+    limits={"/v1/csv/import": 2_100_000, "/v1/anomalies": 4_500_000, "/v1/receipt/photo": ocr.MAX_BASE64_CHARS + 4096},
+)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    h = response.headers
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("X-Frame-Options", "DENY")
+    h.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path not in ("/docs", "/redoc"):  # the API pages load their own scripts
+        h.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    # Money data must not sit in shared caches or the browser's back/forward cache.
+    if request.url.path.startswith("/v1/"):
+        h.setdefault("Cache-Control", "no-store")
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().allowed_origins,
@@ -178,6 +205,13 @@ class AnomalyTxItem(BaseModel):
 class AnomalyDetectRequest(BaseModel):
     transactions: list[AnomalyTxItem] = Field(..., max_length=5000)
     z_threshold: float = Field(default=2.5, ge=1.0, le=10.0)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(_: Request, exc: Exception) -> JSONResponse:
+    """Log the details; tell the caller nothing about the inside of the server."""
+    log.exception("Unhandled error", exc_info=exc)
+    return JSONResponse({"detail": "Something went wrong on our side. Please try again."}, status_code=500)
 
 
 @app.get("/health")
@@ -362,6 +396,33 @@ def detect_anomalies_endpoint(req: AnomalyDetectRequest) -> dict[str, Any]:
     }
 
 
+_STATS_CACHE: "OrderedDict[str, tuple[tuple, dict]]" = OrderedDict()
+_STATS_CACHE_MAX = 256
+_STATS_LOCK = threading.Lock()
+
+
+def _category_stats(ws: str) -> dict[str, dict[str, float]]:
+    """Per-category spending statistics, recomputed only when the workspace's spending changes.
+
+    Listing expenses used to load every row of the workspace into pandas on each request;
+    now one GROUP BY query decides whether the cached numbers still hold."""
+    from ml.analytics import compute_category_mad_stats
+
+    key = store.category_fingerprint(ws)
+    with _STATS_LOCK:
+        hit = _STATS_CACHE.get(ws)
+        if hit and hit[0] == key:
+            _STATS_CACHE.move_to_end(ws)
+            return hit[1]
+    stats = compute_category_mad_stats(_store_df(ws))
+    with _STATS_LOCK:
+        _STATS_CACHE[ws] = (key, stats)
+        _STATS_CACHE.move_to_end(ws)
+        while len(_STATS_CACHE) > _STATS_CACHE_MAX:
+            _STATS_CACHE.popitem(last=False)
+    return stats
+
+
 def _store_df(ws: str) -> pd.DataFrame:
     rows = store.all_expenses(ws)
     if not rows:
@@ -403,7 +464,7 @@ def list_expenses(
     _get_state()
     items, total = store.list_expenses(who.ws, month, limit, offset, tag=tag)
     if items:
-        stats = compute_category_mad_stats(_store_df(who.ws))
+        stats = _category_stats(who.ws)
         scored = detect_spending_anomalies(pd.DataFrame(items), z_threshold=2.5, reference_stats=stats)
         for it, (_, sc) in zip(items, scored.iterrows()):
             it["anomaly"] = {
@@ -467,7 +528,7 @@ def create_expense(req: ExpenseCreate, who: Principal = Depends(can_write)) -> d
     )
     row["budget_alert"] = money.check_budget(who.ws, category, req.date.isoformat()[:7])
     scored = detect_spending_anomalies(
-        pd.DataFrame([row]), z_threshold=2.5, reference_stats=compute_category_mad_stats(_store_df(who.ws))
+        pd.DataFrame([row]), z_threshold=2.5, reference_stats=_category_stats(who.ws)
     ).iloc[0]
     row["anomaly"] = {
         "flag": bool(scored["anomaly_flag"]),
