@@ -1,12 +1,12 @@
 import { describe, test, expect, vi, afterEach } from 'vitest'
-import { API_BASE, ApiError, getSummary, listExpenses, createExpense, setApiKey } from './api'
+import { API_BASE, ApiError, getSummary, listExpenses, createExpense, setSession, setWorkspaceId, clearSession } from './api'
 
 const ok = (data) => ({ ok: true, status: 200, json: async () => data })
 const bad = (status, data) => ({ ok: false, status, json: async () => data })
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  setApiKey('')
+  clearSession()
 })
 
 describe('api', () => {
@@ -30,13 +30,19 @@ describe('api', () => {
     expect(err).toBeInstanceOf(ApiError)
     expect(err.status).toBe(0)
   })
-  test('sends X-API-Key only when set by the user', async () => {
+  test('sends the session and workspace only when signed in', async () => {
     const f = vi.fn(async () => ok({}))
     vi.stubGlobal('fetch', f)
     await createExpense({ a: 1 })
-    expect(f.mock.calls[0][1].headers['X-API-Key']).toBeUndefined()
-    setApiKey('k')
+    expect(f.mock.calls[0][1].headers.Authorization).toBeUndefined()
+    expect(f.mock.calls[0][1].headers['X-Workspace-Id']).toBeUndefined()
+    setSession('t1')
+    setWorkspaceId('ws_aaaaaaaaaaaaaaaa')
     await createExpense({ a: 1 })
-    expect(f.mock.calls[1][1].headers['X-API-Key']).toBe('k')
+    expect(f.mock.calls[1][1].headers.Authorization).toBe('Bearer t1')
+    expect(f.mock.calls[1][1].headers['X-Workspace-Id']).toBe('ws_aaaaaaaaaaaaaaaa')
+    clearSession()
+    await createExpense({ a: 1 })
+    expect(f.mock.calls[2][1].headers.Authorization).toBeUndefined()
   })
 })

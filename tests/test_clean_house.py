@@ -138,4 +138,7 @@ def test_check_settings_warnings(monkeypatch):
     monkeypatch.setenv("EXPENSE_API_KEY", "x" * 40)
     monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.com")
     monkeypatch.delenv("DEMO_DATA")
+    # A long shared key is still flagged: it opens the pre-accounts workspace.
+    assert [w for w in check_settings(get_settings()) if "pre-accounts" not in w] == []
+    monkeypatch.delenv("EXPENSE_API_KEY")
     assert check_settings(get_settings()) == []

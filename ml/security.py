@@ -1,25 +1,15 @@
-"""API-key auth (fail closed) and a small in-process sliding-window rate limiter."""
+"""A small in-process sliding-window rate limiter (who is asking lives in ml/auth.py)."""
 
 from __future__ import annotations
 
-import hmac
 import math
 import threading
 import time
 from collections import deque
 
-from fastapi import Header, HTTPException, Request
+from fastapi import HTTPException, Request
 
 from ml.config import get_settings
-
-
-def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    """Guard write/import endpoints. Fails closed when no key is configured."""
-    expected = get_settings().api_key
-    if not expected:
-        raise HTTPException(503, "Writes disabled: EXPENSE_API_KEY is not configured")
-    if not x_api_key or not hmac.compare_digest(x_api_key.encode(), expected.encode()):
-        raise HTTPException(401, "Invalid or missing API key", headers={"WWW-Authenticate": "ApiKey"})
 
 
 class SlidingWindowRateLimiter:
@@ -80,6 +70,10 @@ def _enforce(request: Request, bucket: str, limit: int) -> None:
 
 def rate_limit_default(request: Request) -> None:
     _enforce(request, "default", get_settings().rate_limit_per_minute)
+
+
+def rate_limit_auth(request: Request) -> None:
+    _enforce(request, "auth", get_settings().auth_rate_limit_per_minute)
 
 
 def rate_limit_feedback(request: Request) -> None:

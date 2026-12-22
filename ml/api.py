@@ -23,12 +23,10 @@ from ml.categoriser import ExpenseCategoriser
 from ml.config import check_settings, get_settings
 from ml import store
 from ml.data import CATEGORIES, generate_ngn_expenses_dataset
-from ml.security import (
-    limiter,
-    rate_limit_default,
-    rate_limit_feedback,
-    require_api_key,
-)
+from ml.account_api import router as account_router
+from ml.accounts import LEGACY_WORKSPACE_ID, AccountError
+from ml.auth import Principal, can_read, can_write, get_control_plane, reset_control_planes
+from ml.security import limiter, rate_limit_default, rate_limit_feedback
 from ml.ingestion import EARLIEST_DATE, extract_receipt_fields, parse_bank_csv_report
 
 _STATE: dict[str, Any] = {}
@@ -43,6 +41,7 @@ def reset_state() -> None:
     with _STATE_LOCK:
         _STATE.clear()
     limiter.reset()
+    reset_control_planes()
 
 
 def _get_state() -> dict[str, Any]:
@@ -67,8 +66,10 @@ def _get_state() -> dict[str, Any]:
                 model.save(settings.model_path)
             _STATE["df"] = df
             _STATE["model"] = model
-            if settings.demo_data and store.count_expenses() == 0:
-                store.seed_rows(df.to_dict(orient="records"))
+            get_control_plane()  # creates control.db and the pre-accounts workspace
+            # Synthetic demo rows only ever go into the pre-accounts workspace, never a customer's.
+            if settings.demo_data and store.count_expenses(LEGACY_WORKSPACE_ID) == 0:
+                store.seed_rows(LEGACY_WORKSPACE_ID, df.to_dict(orient="records"))
         return _STATE
 
 
@@ -90,8 +91,8 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().allowed_origins,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-API-Key"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "X-API-Key", "Authorization", "X-Workspace-Id"],
     allow_credentials=False,
 )
 
@@ -103,6 +104,13 @@ async def validation_error_handler(_: Request, exc: RequestValidationError) -> J
     errors = [{k: v for k, v in e.items() if k in ("type", "loc", "msg")} for e in exc.errors()]
     return JSONResponse({"detail": errors}, status_code=422)
 
+
+@app.exception_handler(AccountError)
+async def account_error_handler(_: Request, exc: AccountError) -> JSONResponse:
+    return JSONResponse({"detail": exc.message}, status_code=exc.status)
+
+
+app.include_router(account_router)
 
 Category = Literal[tuple(CATEGORIES)]  # type: ignore[valid-type]
 
@@ -147,13 +155,12 @@ class AnomalyDetectRequest(BaseModel):
 @app.get("/health")
 def health_check() -> dict[str, Any]:
     state = _get_state()
+    # No counts of stored expenses here: this endpoint is public.
     return {
         "status": "ok",
         "service": "aiops-expense-tracker-ml",
-        "dataset_rows": len(state["df"]),
         "model_fitted": bool(state["model"].is_fitted),
-        "demo_data": store.has_seed_rows(),
-        "expenses_count": store.count_expenses(),
+        "signup_open": get_settings().allow_signup,
     }
 
 
@@ -173,15 +180,17 @@ _RETRAIN_LOCK = threading.Lock()
 
 
 def retrain_from_queue() -> dict[str, Any]:
-    """Build a NEW model from base rows + every accepted correction, then swap it in.
+    """Build a NEW model from base rows + the pre-accounts workspace's corrections, then swap it in.
 
-    The live model is never mutated in place; on failure it is kept and the
-    pending corrections stay queued.
+    The shared model learns only from the server owner's own corrections, so one customer can't
+    change how every other customer's expenses are sorted. Each workspace's corrections are kept
+    for its own model (rebuild plan, stage 4). The live model is never mutated in place; on
+    failure it is kept and the pending corrections stay queued.
     """
     if not _RETRAIN_LOCK.acquire(blocking=False):
         return {"status": "busy"}
     try:
-        corrections = store.all_corrections()
+        corrections = store.all_corrections(LEGACY_WORKSPACE_ID)
         if not any(not c["applied"] for c in corrections):
             return {"status": "noop", "corrections_used": 0}
         started = time.monotonic()
@@ -196,7 +205,7 @@ def retrain_from_queue() -> dict[str, Any]:
             return {"status": "failed"}
         with _STATE_LOCK:
             _STATE["model"] = new_model
-        store.mark_applied(max(c["id"] for c in corrections))
+        store.mark_applied(LEGACY_WORKSPACE_ID, max(c["id"] for c in corrections))
         return {
             "status": "retrained",
             "corrections_used": len(corrections),
@@ -209,14 +218,16 @@ def retrain_from_queue() -> dict[str, Any]:
 @app.post(
     "/v1/categorise/feedback",
     status_code=202,
-    dependencies=[Depends(require_api_key), Depends(rate_limit_feedback)],
+    dependencies=[Depends(rate_limit_feedback)],
 )
-def categorise_feedback(req: FeedbackItemRequest, background: BackgroundTasks) -> dict[str, Any]:
+def categorise_feedback(
+    req: FeedbackItemRequest, background: BackgroundTasks, who: Principal = Depends(can_write)
+) -> dict[str, Any]:
     _get_state()
-    pending = store.add_correction(req.merchant, req.narration, req.channel, req.bank, req.true_category)
+    pending = store.add_correction(who.ws, req.merchant, req.narration, req.channel, req.bank, req.true_category)
     batch = get_settings().feedback_batch_size
     status = "queued"
-    if pending >= batch:
+    if who.ws == LEGACY_WORKSPACE_ID and pending >= batch:
         background.add_task(retrain_from_queue)
         status = "queued_retrain_scheduled"
     return {"status": status, "pending_count": pending, "batch_size": batch}
@@ -224,9 +235,11 @@ def categorise_feedback(req: FeedbackItemRequest, background: BackgroundTasks) -
 
 @app.post(
     "/v1/categorise/retrain",
-    dependencies=[Depends(require_api_key), Depends(rate_limit_feedback)],
+    dependencies=[Depends(rate_limit_feedback)],
 )
-def categorise_retrain() -> Any:
+def categorise_retrain(who: Principal = Depends(can_write)) -> Any:
+    if who.ws != LEGACY_WORKSPACE_ID or who.role != "owner":
+        raise HTTPException(403, "Only the server owner retrains the shared model; your corrections are saved")
     result = retrain_from_queue()
     if result["status"] == "busy":
         return JSONResponse({"detail": "A retrain is already running"}, status_code=409)
@@ -252,9 +265,9 @@ def parse_receipt_endpoint(req: ReceiptParseRequest) -> dict[str, Any]:
 
 @app.post(
     "/v1/csv/import",
-    dependencies=[Depends(require_api_key), Depends(rate_limit_default)],
+    dependencies=[Depends(rate_limit_default)],
 )
-def import_bank_csv_endpoint(req: CsvImportRequest) -> dict[str, Any]:
+def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can_write)) -> dict[str, Any]:
     try:
         rows, skipped = parse_bank_csv_report(req.csv_text, bank_hint=req.bank_hint)
     except csv.Error as e:  # e.g. a field over the csv module's 131072-char limit
@@ -293,8 +306,8 @@ def detect_anomalies_endpoint(req: AnomalyDetectRequest) -> dict[str, Any]:
     }
 
 
-def _store_df() -> pd.DataFrame:
-    rows = store.all_expenses()
+def _store_df(ws: str) -> pd.DataFrame:
+    rows = store.all_expenses(ws)
     if not rows:
         return pd.DataFrame(columns=["date", "month", "category", "amount_ngn"])
     df = pd.DataFrame(rows)
@@ -303,9 +316,11 @@ def _store_df() -> pd.DataFrame:
 
 
 @app.get("/v1/forecast")
-def get_spend_forecast(horizon_months: int = Query(3, ge=1, le=12)) -> dict[str, Any]:
+def get_spend_forecast(
+    horizon_months: int = Query(3, ge=1, le=12), who: Principal = Depends(can_read)
+) -> dict[str, Any]:
     _get_state()
-    df = _store_df()
+    df = _store_df(who.ws)
     if df["month"].nunique() < 3:
         raise HTTPException(422, "Need at least 3 months of history to forecast")
     return forecast_category_spend(df, horizon_months=horizon_months)
@@ -324,13 +339,14 @@ def list_expenses(
     month: str | None = Query(None, pattern=MONTH_RE),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    who: Principal = Depends(can_read),
 ) -> dict[str, Any]:
     from ml.analytics import compute_category_mad_stats
 
     _get_state()
-    items, total = store.list_expenses(month, limit, offset)
+    items, total = store.list_expenses(who.ws, month, limit, offset)
     if items:
-        stats = compute_category_mad_stats(_store_df())
+        stats = compute_category_mad_stats(_store_df(who.ws))
         scored = detect_spending_anomalies(pd.DataFrame(items), z_threshold=2.5, reference_stats=stats)
         for it, (_, sc) in zip(items, scored.iterrows()):
             it["anomaly"] = {
@@ -370,9 +386,9 @@ class ExpenseCreate(BaseModel):
 @app.post(
     "/v1/expenses",
     status_code=201,
-    dependencies=[Depends(require_api_key), Depends(rate_limit_default)],
+    dependencies=[Depends(rate_limit_default)],
 )
-def create_expense(req: ExpenseCreate) -> dict[str, Any]:
+def create_expense(req: ExpenseCreate, who: Principal = Depends(can_write)) -> dict[str, Any]:
     from ml.analytics import compute_category_mad_stats
 
     state = _get_state()
@@ -384,12 +400,12 @@ def create_expense(req: ExpenseCreate) -> dict[str, Any]:
         )
         category, source, conf = pred["category"], pred["source"], pred["confidence"]
     row = store.insert_expense(
-        date=req.date.isoformat(), merchant=req.merchant, narration=req.narration, channel=req.channel,
+        who.ws, date=req.date.isoformat(), merchant=req.merchant, narration=req.narration, channel=req.channel,
         bank=req.bank, amount_ngn=req.amount_ngn, category=category, category_source=source,
         category_confidence=conf,
     )
     scored = detect_spending_anomalies(
-        pd.DataFrame([row]), z_threshold=2.5, reference_stats=compute_category_mad_stats(_store_df())
+        pd.DataFrame([row]), z_threshold=2.5, reference_stats=compute_category_mad_stats(_store_df(who.ws))
     ).iloc[0]
     row["anomaly"] = {
         "flag": bool(scored["anomaly_flag"]),
@@ -400,20 +416,23 @@ def create_expense(req: ExpenseCreate) -> dict[str, Any]:
 
 
 @app.get("/v1/summary")
-def get_summary(month: str | None = Query(None, pattern=MONTH_RE)) -> dict[str, Any]:
+def get_summary(
+    month: str | None = Query(None, pattern=MONTH_RE), who: Principal = Depends(can_read)
+) -> dict[str, Any]:
     _get_state()
-    months = store.available_months()
+    months = store.available_months(who.ws)
     month = month or (months[0] if months else None)
     if month is None:
-        return {"month": None, "available_months": [], "total_ngn": 0, "count": 0, "by_category": [],
+        return {"month": None, "demo_data": False, "available_months": [], "total_ngn": 0, "count": 0, "by_category": [],
                 "previous_month": None, "previous_total_ngn": None, "change_pct": None}
-    total_k, count, cats = store.month_totals(month)
+    total_k, count, cats = store.month_totals(who.ws, month)
     prev_dt = (dt.date.fromisoformat(month + "-01") - dt.timedelta(days=1))
     prev = prev_dt.strftime("%Y-%m")
-    prev_k, prev_n, _ = store.month_totals(prev)
+    prev_k, prev_n, _ = store.month_totals(who.ws, prev)
     has_prev = prev_n > 0
     return {
         "month": month,
+        "demo_data": store.has_seed_rows(who.ws),
         "available_months": months,
         "total_ngn": total_k / 100,
         "count": count,

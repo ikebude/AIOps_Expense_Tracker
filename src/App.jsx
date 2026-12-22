@@ -2,13 +2,19 @@ import { useCallback, useEffect, useState } from 'react'
 import './App.css'
 import {
   ApiError,
+  clearSession,
   getCategories,
   getForecast,
-  getHealth,
+  getMe,
   getSummary,
+  getToken,
+  getWorkspaceId,
   listExpenses,
-  setApiKey,
+  logout,
+  setSession,
+  setWorkspaceId,
 } from './lib/api'
+import AuthScreen from './components/AuthScreen'
 import SummaryCards from './components/SummaryCards'
 import ExpenseForm from './components/ExpenseForm'
 import ReceiptParser from './components/ReceiptParser'
@@ -19,10 +25,9 @@ import { EmptyState, ErrorState, Skeleton } from './components/StatusStates'
 
 const PAGE = 50
 
-export default function App() {
+function Dashboard({ onAuthLost }) {
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
-  const [health, setHealth] = useState(null)
   const [categories, setCategories] = useState([])
   const [month, setMonth] = useState(null)
   const [summary, setSummary] = useState(null)
@@ -44,24 +49,26 @@ export default function App() {
   const load = useCallback(
     async (m) => {
       try {
-        const [h, c, s, l] = await Promise.all([
-          getHealth(),
+        const [c, s, l] = await Promise.all([
           getCategories(),
           getSummary(m ?? undefined),
           listExpenses({ month: m ?? undefined, limit: PAGE }),
         ])
-        setHealth(h)
         setCategories(c.categories)
         setSummary(s)
         setList(l)
         setStatus('ready')
         loadForecast()
       } catch (e) {
+        if (e instanceof ApiError && e.status === 401) {
+          onAuthLost()
+          return
+        }
         setError(e instanceof ApiError ? e.message : 'Something went wrong')
         setStatus('error')
       }
     },
-    [loadForecast],
+    [loadForecast, onAuthLost],
   )
 
   useEffect(() => {
@@ -105,23 +112,21 @@ export default function App() {
     }
   }
 
-  return (
-    <div className="app">
-      <header className="top">
-        <h1>AIOps Expense Tracker</h1>
-        {health?.demo_data && <span className="pill">Demo data (synthetic)</span>}
-        <label className="key">
-          <span>API key (for adding expenses)</span>
-          <input type="password" autoComplete="off" onChange={(e) => setApiKey(e.target.value)} />
-        </label>
-        <ThemeToggle />
-      </header>
+  const demo = Boolean(summary?.demo_data)
 
+  return (
+    <>
+      {demo && <p className="pill">Demo data (synthetic)</p>}
       {status === 'loading' && <Skeleton rows={4} label="Loading expenses" />}
-      {status === 'error' && <ErrorState message={error} onRetry={() => {
+      {status === 'error' && (
+        <ErrorState
+          message={error}
+          onRetry={() => {
             setStatus('loading')
             load(month)
-          }} />}
+          }}
+        />
+      )}
       {status === 'ready' && (
         <main className="grid">
           <div className="col">
@@ -132,7 +137,7 @@ export default function App() {
           <div className="col">
             {/* Forecast first: below a 50-row list it was ~6,500 px down on a phone. */}
             {forecast.data ? (
-              <ForecastChart forecast={forecast.data} demo={Boolean(health?.demo_data)} />
+              <ForecastChart forecast={forecast.data} demo={demo} />
             ) : (
               forecast.error && (
                 <section className="card">
@@ -151,6 +156,121 @@ export default function App() {
           </div>
         </main>
       )}
+    </>
+  )
+}
+
+const pickWorkspace = (list) => {
+  const saved = getWorkspaceId()
+  return (list.find((w) => w.id === saved && !w.suspended) ?? list.find((w) => !w.suspended) ?? list[0])?.id ?? ''
+}
+
+export default function App() {
+  // 'none': show sign-in; 'checking': a saved session is being confirmed; 'ready': signed in.
+  const [auth, setAuth] = useState(() => (getToken() ? 'checking' : 'none'))
+  const [authError, setAuthError] = useState('')
+  const [user, setUser] = useState(null)
+  const [workspaces, setWorkspaces] = useState([])
+  const [wsId, setWsId] = useState('')
+
+  const applyWorkspaces = useCallback((list) => {
+    const id = pickWorkspace(list)
+    setWorkspaces(list)
+    setWsId(id)
+    setWorkspaceId(id)
+  }, [])
+
+  const signedOut = useCallback(() => {
+    clearSession()
+    setUser(null)
+    setWorkspaces([])
+    setWsId('')
+    setAuth('none')
+  }, [])
+
+  const checkSession = useCallback(async () => {
+    setAuthError('')
+    try {
+      const me = await getMe()
+      setUser(me.user)
+      applyWorkspaces(me.workspaces)
+      setAuth('ready')
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) signedOut()
+      else setAuthError(e instanceof ApiError ? e.message : 'Something went wrong')
+    }
+  }, [signedOut, applyWorkspaces])
+
+  useEffect(() => {
+    if (auth !== 'checking') return undefined
+    const t = setTimeout(checkSession, 0)
+    return () => clearTimeout(t)
+  }, [auth, checkSession])
+
+  const onSignedIn = (token, list) => {
+    setSession(token)
+    applyWorkspaces(list)
+    setAuth('checking')
+  }
+
+  const onSignOut = async () => {
+    try {
+      await logout()
+    } catch {
+      /* the session is dropped here either way */
+    }
+    signedOut()
+  }
+
+  const onWorkspace = (id) => {
+    setWsId(id)
+    setWorkspaceId(id)
+  }
+
+  const current = workspaces.find((w) => w.id === wsId)
+
+  return (
+    <div className="app">
+      <header className="top">
+        <h1>AIOps Expense Tracker</h1>
+        {auth === 'ready' && (
+          <div className="account">
+            {workspaces.length > 1 ? (
+              <label className="field inline">
+                <span>Workspace</span>
+                <select value={wsId} onChange={(e) => onWorkspace(e.target.value)}>
+                  {workspaces.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <span className="hint">{current?.name}</span>
+            )}
+            <span className="hint">{user?.email}</span>
+            <button type="button" onClick={onSignOut}>
+              Sign out
+            </button>
+          </div>
+        )}
+        <ThemeToggle />
+      </header>
+
+      {auth === 'none' && <AuthScreen onSignedIn={onSignedIn} />}
+      {auth === 'checking' &&
+        (authError ? (
+          <ErrorState message={authError} onRetry={checkSession} />
+        ) : (
+          <Skeleton rows={2} label="Signing in" />
+        ))}
+      {auth === 'ready' &&
+        (current?.suspended ? (
+          <ErrorState message="This workspace is suspended. Contact support." />
+        ) : (
+          <Dashboard key={wsId} onAuthLost={signedOut} />
+        ))}
     </div>
   )
 }

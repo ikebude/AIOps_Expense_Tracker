@@ -17,13 +17,17 @@ Review: also found "Trans Date" (no dot) and "Value Date" headers were not read 
 those rows silently got today's date. Fixed with the same change; skipped rows are now reported
 by line number and reason only.
 
-## Stage 2: accounts and data kept apart
-- [ ] Sign-up, email check, login, password reset, sessions (httpOnly cookie) plus personal API keys
-- [ ] Every expense, correction and budget belongs to a workspace; every query filters by it
-- [ ] Workspace types: personal (one person) and business (owner, member, viewer roles, invites)
-- [ ] Reads now need login - closes the audit's open-reads finding
-- [ ] Admin console: workspaces, users, plan, disable
-- [ ] Migration that moves the old single store into a first workspace
+## Stage 2: accounts and data kept apart (built 2026-12-22)
+- [x] Sign-up, email check, login, password reset, sessions (bearer tokens, so no CSRF) plus workspace API keys
+- [x] Every expense, correction and budget belongs to a workspace; every query filters by it
+- [x] Workspace types: personal (one person) and business (owner, member, viewer roles, invites)
+- [x] Reads now need login - closes the audit's open-reads finding
+- [x] Admin console: workspaces, users, plan, disable
+- [x] Migration that moves the old single store into a first workspace
+
+Review: control plane ported from LoanLens (scrypt, hashed tokens and keys, audit log, outbox).
+The shared model now learns only from the server owner's corrections; every workspace's corrections
+are stored for stage 4. Old EXPENSE_API_KEY opens only the "Before accounts" workspace.
 
 ## Stage 3: better imports
 - [ ] Parser tests on realistic exports for GTBank, Access, OPay, Kuda (shapes only, no real data

@@ -31,6 +31,8 @@ def make_client(monkeypatch, tmp_path, trained_model_file):
         model_path = tmp_path / "m.joblib"
         shutil.copy(trained_model_file, model_path)
         monkeypatch.setenv("EXPENSES_DB_PATH", str(tmp_path / "t.db"))
+        monkeypatch.setenv("CONTROL_DB_PATH", str(tmp_path / "control.db"))
+        monkeypatch.delenv("EXPENSE_SMTP_HOST", raising=False)
         monkeypatch.setenv("MODEL_PATH", str(model_path))
         monkeypatch.setenv("EXPENSE_API_KEY", "")
         monkeypatch.delenv("DEMO_DATA", raising=False)

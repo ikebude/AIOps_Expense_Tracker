@@ -10,6 +10,8 @@ services:
       ALLOWED_ORIGINS: http://localhost:8080
       # Override the repo-relative paths from .env: /app is root-owned, /data is the volume.
       EXPENSES_DB_PATH: /data/expenses.db
+      CONTROL_DB_PATH: /data/control.db
+      EXPENSE_PUBLIC_URL: http://localhost:8080
       MODEL_PATH: /data/categoriser.joblib
     ports:
       - "8000:8000"

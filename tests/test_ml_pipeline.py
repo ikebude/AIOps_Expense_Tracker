@@ -210,6 +210,8 @@ def test_fastapi_endpoints(monkeypatch, tmp_path):
     monkeypatch.setenv("DEMO_DATA", "1")
     monkeypatch.setenv("EXPENSES_DB_PATH", str(tmp_path / "t.db"))
     monkeypatch.setenv("MODEL_PATH", str(tmp_path / "m.joblib"))
+    monkeypatch.setenv("CONTROL_DB_PATH", str(tmp_path / "control.db"))
+    monkeypatch.setenv("EXPENSE_API_KEY", "k" * 32)
     reset_state()
     client = TestClient(app)
 
@@ -244,6 +246,6 @@ def test_fastapi_endpoints(monkeypatch, tmp_path):
     assert "suggested_category" in data
 
     # Forecast
-    fc_resp = client.get("/v1/forecast?horizon_months=3")
+    fc_resp = client.get("/v1/forecast?horizon_months=3", headers={"X-API-Key": "k" * 32})
     assert fc_resp.status_code == 200
     assert "forecast_monthly_total_ngn" in fc_resp.json()

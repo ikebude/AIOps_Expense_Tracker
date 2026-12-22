@@ -46,3 +46,8 @@ table.wide td:first-child { white-space: nowrap; }
 .error { border: 1px solid var(--danger); border-radius: 12px; padding: 16px; }
 .empty { color: var(--muted); margin: 0; }
 .key { display: flex; flex-direction: column; gap: 2px; }
+.account { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.field.inline { flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+.auth { max-width: 420px; margin: 24px auto; }
+.auth-links { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0 0; }
+button.link { background: none; border: none; padding: 0; color: var(--accent, inherit); text-decoration: underline; cursor: pointer; }
