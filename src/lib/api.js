@@ -45,15 +45,20 @@ function detailMessage(detail, fallback) {
   return fallback
 }
 
-async function request(path, { method = 'GET', body, signal } = {}) {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 10_000)
-  if (signal) signal.addEventListener('abort', () => ctrl.abort())
-  const headers = { 'Content-Type': 'application/json' }
+function authHeaders() {
+  const headers = {}
   const token = getToken()
   if (token) headers.Authorization = `Bearer ${token}`
   const ws = getWorkspaceId()
   if (token && ws) headers['X-Workspace-Id'] = ws
+  return headers
+}
+
+async function request(path, { method = 'GET', body, signal } = {}) {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 10_000)
+  if (signal) signal.addEventListener('abort', () => ctrl.abort())
+  const headers = { 'Content-Type': 'application/json', ...authHeaders() }
   let res
   try {
     res = await fetch(`${API_BASE}${path}`, {
@@ -78,6 +83,8 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   }
   return data
 }
+
+const enc = encodeURIComponent
 
 const qs = (params) => {
   const u = new URLSearchParams()
@@ -109,3 +116,58 @@ export const acceptInvite = (token, password) =>
   request('/v1/invites/accept', { method: 'POST', body: { token, password: password || null } })
 export const createWorkspace = (name, kind = 'business') =>
   request('/v1/workspaces', { method: 'POST', body: { name, kind } })
+
+// Expenses and imports
+export const changeCategory = (id, category) =>
+  request(`/v1/expenses/${enc(id)}`, { method: 'PATCH', body: { category } })
+export const deleteExpense = (id) => request(`/v1/expenses/${enc(id)}`, { method: 'DELETE' })
+export const importCsv = (csvText, { save = false, bankHint = 'auto', mapping = null } = {}) =>
+  request('/v1/csv/import', { method: 'POST', body: { csv_text: csvText, save, bank_hint: bankHint, mapping } })
+
+// Learning
+export const listRules = () => request('/v1/rules')
+export const addRule = (pattern, category) => request('/v1/rules', { method: 'POST', body: { pattern, category } })
+export const deleteRule = (id) => request(`/v1/rules/${enc(id)}`, { method: 'DELETE' })
+export const getLearning = () => request('/v1/learning')
+export const retrainLearning = () => request('/v1/learning/retrain', { method: 'POST' })
+
+// Money
+export const listIncome = ({ month, limit = 50, offset = 0 } = {}) => request(`/v1/income${qs({ month, limit, offset })}`)
+export const addIncome = (payload) => request('/v1/income', { method: 'POST', body: payload })
+export const deleteIncome = (id) => request(`/v1/income/${enc(id)}`, { method: 'DELETE' })
+export const getBudgets = (month) => request(`/v1/budgets${qs({ month })}`)
+export const setBudget = (category, monthlyNgn) =>
+  request(`/v1/budgets/${enc(category)}`, { method: 'PUT', body: { monthly_ngn: monthlyNgn } })
+export const deleteBudget = (category) => request(`/v1/budgets/${enc(category)}`, { method: 'DELETE' })
+export const getMonthly = (month) => request(`/v1/summary/monthly${qs({ month })}`)
+
+// Download a CSV or Excel export. It needs the session header, so it is fetched, not linked.
+export async function downloadExport(format = 'csv', month) {
+  const res = await fetch(`${API_BASE}/v1/export${qs({ format, month })}`, { headers: authHeaders() })
+  if (!res.ok) throw new ApiError(res.status, `Download failed (${res.status})`)
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `expenses-${month || 'all'}.${format}`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// Workspace settings
+export const listMembers = (ws) => request(`/v1/workspaces/${enc(ws)}/members`)
+export const addMember = (ws, email, role) => request(`/v1/workspaces/${enc(ws)}/members`, { method: 'POST', body: { email, role } })
+export const removeMember = (ws, userId) => request(`/v1/workspaces/${enc(ws)}/members/${enc(userId)}`, { method: 'DELETE' })
+export const listInvites = (ws) => request(`/v1/workspaces/${enc(ws)}/invites`)
+export const cancelInvite = (ws, id) => request(`/v1/workspaces/${enc(ws)}/invites/${enc(id)}`, { method: 'DELETE' })
+export const listApiKeys = (ws) => request(`/v1/workspaces/${enc(ws)}/api-keys`)
+export const createApiKey = (ws, name) => request(`/v1/workspaces/${enc(ws)}/api-keys`, { method: 'POST', body: { name } })
+export const revokeApiKey = (ws, id) => request(`/v1/workspaces/${enc(ws)}/api-keys/${enc(id)}`, { method: 'DELETE' })
+export const renameWorkspace = (ws, name) => request(`/v1/workspaces/${enc(ws)}`, { method: 'PATCH', body: { name } })
+export const closeWorkspace = (ws, confirmName) =>
+  request(`/v1/workspaces/${enc(ws)}/close`, { method: 'POST', body: { confirm_name: confirmName } })
+export const changePassword = (current, next) =>
+  request('/v1/me/password', { method: 'POST', body: { current_password: current, new_password: next } })
+export const setSummaryEmails = (on) => request('/v1/me/summary-emails', { method: 'POST', body: { on } })

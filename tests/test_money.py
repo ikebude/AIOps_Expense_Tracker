@@ -155,3 +155,13 @@ def test_closing_removes_income_and_budgets(make_client):
     c.put("/v1/budgets/Healthcare", json={"monthly_ngn": 100}, headers=hw)
     c.post(f"/v1/workspaces/{ws}/close", json={"confirm_name": "Shop"}, headers=auth)
     assert store.list_income(ws, None, 10, 0)[1] == 0 and store.budgets(ws) == {}
+
+
+def test_browsers_may_send_every_method_the_web_app_uses(make_client):
+    # The budgets screen uses PUT; a missing method in the CORS list blocks it only in browsers.
+    c = make_client()
+    for method in ("PUT", "PATCH", "DELETE"):
+        r = c.options("/v1/budgets/Healthcare", headers={
+            "Origin": "http://localhost:5173", "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": "authorization,content-type,x-workspace-id"})
+        assert r.status_code == 200, method
