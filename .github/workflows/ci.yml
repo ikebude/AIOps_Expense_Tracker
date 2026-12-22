@@ -75,6 +75,7 @@ jobs:
           EXPENSES_DB_PATH: /tmp/e2e/expenses.db
           CONTROL_DB_PATH: /tmp/e2e/control.db
           MODEL_PATH: /tmp/e2e/model.joblib
+          PYTHONUNBUFFERED: "1"
         run: |
           mkdir -p /tmp/e2e
           nohup python -m uvicorn ml.api:app --host 127.0.0.1 --port 8000 > /tmp/e2e/api.log 2>&1 &
