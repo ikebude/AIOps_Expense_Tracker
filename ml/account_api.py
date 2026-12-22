@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from ml import mail, store
+from ml import learning, mail, store
 from ml.accounts import MAX_NAME_LEN, MAX_PASSWORD_LEN, AccountError, User
 from ml.auth import _bearer, get_control_plane, member_role, require_admin, require_user
 from ml.config import get_settings
@@ -201,6 +201,7 @@ def close_workspace(ws_id: str, payload: CloseWorkspace, user: User = Depends(re
     if payload.confirm_name.strip() != workspace.name:
         raise HTTPException(422, "Type the workspace's name exactly to close it")
     removed = store.delete_workspace_data(ws_id)
+    learning.delete_workspace_model(ws_id)
     get_control_plane().delete_workspace(user, ws_id)
     return {"detail": f"Closed {workspace.name} and deleted {removed} expenses.", "expenses_deleted": removed}
 

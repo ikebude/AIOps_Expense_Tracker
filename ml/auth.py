@@ -148,3 +148,22 @@ def workspace_access(at_least: str = "viewer") -> Callable[..., Principal]:
 can_read = workspace_access("viewer")
 can_write = workspace_access("member")
 can_own = workspace_access("owner")
+
+
+def optional_access() -> Callable[..., Optional[Principal]]:
+    """Like can_read, but anonymous callers get None (for public endpoints that personalise)."""
+    inner = workspace_access("viewer")
+
+    def dependency(
+        x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+        x_workspace_id: Optional[str] = Header(default=None, alias="X-Workspace-Id"),
+        creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+    ) -> Optional[Principal]:
+        if not x_api_key and creds is None:
+            return None
+        return inner(x_api_key=x_api_key, x_workspace_id=x_workspace_id, creds=creds)
+
+    return dependency
+
+
+maybe_read = optional_access()

@@ -42,10 +42,15 @@ for unknown layouts; DR/CR suffixes and Type columns. Saved imports carry a fing
 narration, type, repeat number) with a unique index per workspace. Layouts are synthetic until real
 statements are tested. OCR is optional (503 until installed and RECEIPT_OCR=1).
 
-## Stage 4: categories that learn per workspace
-- [ ] Each workspace's corrections retrain its own model on top of the shared one
-- [ ] Rules ("narration contains X -> category Y") the user can write
-- [ ] Honest accuracy shown per workspace (held-out, not in-sample)
+## Stage 4: categories that learn per workspace (built 2026-12-22)
+- [x] Each workspace's corrections retrain its own model on top of the shared one
+- [x] Rules ("narration contains X -> category Y") the user can write
+- [x] Honest accuracy shown per workspace (held-out, not in-sample)
+
+Review: order is your rule > your earlier correction for that merchant > your model (from 20
+corrections, retrained in the background each FEEDBACK_BATCH_SIZE) > shared model. Accuracy holds out
+the newest 20% of corrections (min 3). Changing an expense's category records a correction. Closing
+a workspace removes its model file and rules. The web screens for this come in stage 6.
 
 ## Stage 5: money features
 - [ ] Income, budgets per category, alerts when a budget is nearly spent

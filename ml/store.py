@@ -47,6 +47,10 @@ _MIGRATIONS = (
 _INDEXES = """
 CREATE INDEX IF NOT EXISTS ix_expenses_ws_date ON expenses(workspace_id, date);
 CREATE INDEX IF NOT EXISTS ix_corrections_ws ON corrections(workspace_id, applied);
+CREATE TABLE IF NOT EXISTS rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, pattern TEXT NOT NULL,
+  category TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (workspace_id, pattern)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_expenses_ws_fp ON expenses(workspace_id, fingerprint)
   WHERE fingerprint IS NOT NULL;
 """
@@ -237,8 +241,68 @@ def month_totals(ws: str, month: str) -> tuple[int, int, list[dict[str, Any]]]:
 
 
 def delete_workspace_data(ws: str) -> int:
-    """Remove every expense and correction of one workspace. Returns expenses removed."""
+    """Remove every expense, correction and rule of one workspace. Returns expenses removed."""
     with connect() as c:
         n = c.execute("DELETE FROM expenses WHERE workspace_id = ?", (ws,)).rowcount
         c.execute("DELETE FROM corrections WHERE workspace_id = ?", (ws,))
+        c.execute("DELETE FROM rules WHERE workspace_id = ?", (ws,))
     return n
+
+
+# ---- rules and category changes ----------------------------------------------
+
+MAX_RULES = 200
+
+
+def list_rules(ws: str) -> list[dict[str, Any]]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT id, pattern, category, created_at FROM rules WHERE workspace_id = ? ORDER BY id", (ws,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_rule(ws: str, pattern: str, category: str) -> dict[str, Any] | None:
+    """Add or replace the rule for this pattern. None when the workspace already has MAX_RULES."""
+    with connect() as c:
+        existing = c.execute(
+            "SELECT id FROM rules WHERE workspace_id = ? AND pattern = ?", (ws, pattern)
+        ).fetchone()
+        if existing is None:
+            n = c.execute("SELECT COUNT(*) FROM rules WHERE workspace_id = ?", (ws,)).fetchone()[0]
+            if n >= MAX_RULES:
+                return None
+        c.execute(
+            "INSERT INTO rules (workspace_id, pattern, category, created_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(workspace_id, pattern) DO UPDATE SET category = excluded.category",
+            (ws, pattern, category, now_iso()),
+        )
+        row = c.execute(
+            "SELECT id, pattern, category, created_at FROM rules WHERE workspace_id = ? AND pattern = ?",
+            (ws, pattern),
+        ).fetchone()
+    return dict(row)
+
+
+def delete_rule(ws: str, rule_id: int) -> bool:
+    with connect() as c:
+        return c.execute("DELETE FROM rules WHERE workspace_id = ? AND id = ?", (ws, rule_id)).rowcount > 0
+
+
+def get_expense(ws: str, exp_id: str) -> dict[str, Any] | None:
+    with connect() as c:
+        row = c.execute("SELECT * FROM expenses WHERE workspace_id = ? AND id = ?", (ws, exp_id)).fetchone()
+    return _row_to_expense(row) if row else None
+
+
+def set_category(ws: str, exp_id: str, category: str) -> dict[str, Any] | None:
+    with connect() as c:
+        cur = c.execute(
+            "UPDATE expenses SET category = ?, category_source = 'user', category_confidence = NULL"
+            " WHERE workspace_id = ? AND id = ?",
+            (category, ws, exp_id),
+        )
+        if cur.rowcount == 0:
+            return None
+        row = c.execute("SELECT * FROM expenses WHERE workspace_id = ? AND id = ?", (ws, exp_id)).fetchone()
+    return _row_to_expense(row)

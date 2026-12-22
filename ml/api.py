@@ -25,7 +25,8 @@ from ml import store
 from ml.data import CATEGORIES, generate_ngn_expenses_dataset
 from ml.account_api import router as account_router
 from ml.accounts import LEGACY_WORKSPACE_ID, AccountError
-from ml.auth import Principal, can_read, can_write, get_control_plane, reset_control_planes
+from ml import learning
+from ml.auth import Principal, can_own, can_read, can_write, get_control_plane, maybe_read, reset_control_planes
 from ml.security import limiter, rate_limit_default, rate_limit_feedback
 from ml.ingestion import (
     EARLIEST_DATE,
@@ -49,6 +50,7 @@ def reset_state() -> None:
         _STATE.clear()
     limiter.reset()
     reset_control_planes()
+    learning.reset()
 
 
 def _get_state() -> dict[str, Any]:
@@ -190,15 +192,20 @@ def health_check() -> dict[str, Any]:
 
 
 @app.post("/v1/categorise", dependencies=[Depends(rate_limit_default)])
-def categorise_expense(req: CategoriseItemRequest) -> dict[str, Any]:
-    state = _get_state()
-    model: ExpenseCategoriser = state["model"]
-    return model.predict_one(
-        merchant=req.merchant,
-        narration=req.narration,
-        channel=req.channel,
-        bank=req.bank,
-    )
+def categorise_expense(req: CategoriseItemRequest, who: Principal | None = Depends(maybe_read)) -> dict[str, Any]:
+    """Public with the shared model; signed in, it also uses your workspace's rules and corrections."""
+    return _predict(who, [req.model_dump()])[0]
+
+
+def _predict(who: Principal | None, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    shared: ExpenseCategoriser = _get_state()["model"]
+    if who is None:
+        return shared.predict_many(rows)
+    return learning.predict(who.ws, rows, shared)
+
+
+def _base_rows() -> pd.DataFrame:
+    return _get_state()["df"].iloc[:_BASE_ROWS]
 
 
 _RETRAIN_LOCK = threading.Lock()
@@ -252,8 +259,11 @@ def categorise_feedback(
     pending = store.add_correction(who.ws, req.merchant, req.narration, req.channel, req.bank, req.true_category)
     batch = get_settings().feedback_batch_size
     status = "queued"
-    if who.ws == LEGACY_WORKSPACE_ID and pending >= batch:
-        background.add_task(retrain_from_queue)
+    if pending >= batch:
+        if who.ws == LEGACY_WORKSPACE_ID:
+            background.add_task(retrain_from_queue)
+        else:
+            background.add_task(learning.train_workspace_model, who.ws, _base_rows())
         status = "queued_retrain_scheduled"
     return {"status": status, "pending_count": pending, "batch_size": batch}
 
@@ -274,15 +284,10 @@ def categorise_retrain(who: Principal = Depends(can_write)) -> Any:
 
 
 @app.post("/v1/receipt/parse", dependencies=[Depends(rate_limit_default)])
-def parse_receipt_endpoint(req: ReceiptParseRequest) -> dict[str, Any]:
+def parse_receipt_endpoint(req: ReceiptParseRequest, who: Principal | None = Depends(maybe_read)) -> dict[str, Any]:
     parsed = extract_receipt_fields(req.raw_text)
-    state = _get_state()
-    model: ExpenseCategoriser = state["model"]
-    cat_pred = model.predict_one(
-        merchant=parsed["merchant"],
-        narration=req.raw_text,
-        channel=parsed["payment_channel"],
-    )
+    cat_pred = _predict(who, [{"merchant": parsed["merchant"], "narration": req.raw_text,
+                               "channel": parsed["payment_channel"], "bank": ""}])[0]
     parsed["suggested_category"] = cat_pred["category"]
     parsed["category_confidence"] = cat_pred["confidence"]
     return parsed
@@ -299,9 +304,7 @@ def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can
         raise HTTPException(422, f"Unreadable CSV: {e}") from None
     if len(rows) > MAX_CSV_ROWS:
         raise HTTPException(422, f"CSV has {len(rows)} rows; the limit is {MAX_CSV_ROWS} per request")
-    state = _get_state()
-    model: ExpenseCategoriser = state["model"]
-    enriched = [{**r, **pred} for r, pred in zip(rows, model.predict_many(rows))]
+    enriched = [{**r, **pred} for r, pred in zip(rows, _predict(who, rows))]
     out: dict[str, Any] = {
         "imported_count": len(enriched),
         "skipped_count": len(skipped),
@@ -328,9 +331,8 @@ def parse_receipt_photo(req: ReceiptPhotoRequest, who: Principal = Depends(can_w
     Off unless the server has OCR installed and RECEIPT_OCR=1 (see requirements-ocr.txt)."""
     text = ocr.image_to_text(req.image_base64)
     parsed = extract_receipt_fields(text)
-    pred = _get_state()["model"].predict_one(
-        merchant=parsed["merchant"], narration=text[:500], channel=parsed["payment_channel"]
-    )
+    pred = _predict(who, [{"merchant": parsed["merchant"], "narration": text[:500],
+                           "channel": parsed["payment_channel"], "bank": ""}])[0]
     parsed.update(suggested_category=pred["category"], category_confidence=pred["confidence"],
                   ocr_text=text[:2000])
     return parsed
@@ -442,13 +444,11 @@ class ExpenseCreate(BaseModel):
 def create_expense(req: ExpenseCreate, who: Principal = Depends(can_write)) -> dict[str, Any]:
     from ml.analytics import compute_category_mad_stats
 
-    state = _get_state()
     if req.category:
         category, source, conf = req.category, "user", None
     else:
-        pred = state["model"].predict_one(
-            merchant=req.merchant, narration=req.narration, channel=req.channel, bank=req.bank or "GTBank"
-        )
+        pred = _predict(who, [{"merchant": req.merchant, "narration": req.narration, "channel": req.channel,
+                               "bank": req.bank or "GTBank"}])[0]
         category, source, conf = pred["category"], pred["source"], pred["confidence"]
     row = store.insert_expense(
         who.ws, date=req.date.isoformat(), merchant=req.merchant, narration=req.narration, channel=req.channel,
@@ -492,3 +492,85 @@ def get_summary(
         "previous_total_ngn": prev_k / 100 if has_prev else None,
         "change_pct": round((total_k - prev_k) / prev_k * 100, 2) if prev_k else None,
     }
+
+
+# ---- learning: category changes, rules, the workspace's own model --------------------------
+
+
+class CategoryChange(BaseModel):
+    category: Category
+
+
+class RuleCreate(BaseModel):
+    pattern: str = Field(..., min_length=2, max_length=60, description="Text the merchant or narration contains")
+    category: Category
+
+    @field_validator("pattern")
+    @classmethod
+    def _clean(cls, v: str) -> str:
+        cleaned = " ".join(v.upper().split())
+        if len(cleaned) < 2:
+            raise ValueError("pattern needs at least 2 characters")
+        return cleaned
+
+
+@app.patch("/v1/expenses/{exp_id}", dependencies=[Depends(rate_limit_default)])
+def change_category(
+    exp_id: str, req: CategoryChange, background: BackgroundTasks, who: Principal = Depends(can_write)
+) -> dict[str, Any]:
+    """Change an expense's category. The change is remembered for this merchant in this workspace."""
+    if len(exp_id) > 60:
+        raise HTTPException(404, "Expense not found")
+    before = store.get_expense(who.ws, exp_id)
+    if before is None:
+        raise HTTPException(404, "Expense not found")
+    row = store.set_category(who.ws, exp_id, req.category)
+    pending = store.add_correction(who.ws, before["merchant"], before["narration"], before["channel"],
+                                   before["bank"], req.category)
+    if who.ws != LEGACY_WORKSPACE_ID and pending >= get_settings().feedback_batch_size:
+        background.add_task(learning.train_workspace_model, who.ws, _base_rows())
+    return row
+
+
+@app.get("/v1/rules")
+def list_rules(who: Principal = Depends(can_read)) -> dict[str, Any]:
+    return {"rules": store.list_rules(who.ws), "limit": store.MAX_RULES}
+
+
+@app.post("/v1/rules", status_code=201, dependencies=[Depends(rate_limit_default)])
+def add_rule(req: RuleCreate, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    rule = store.add_rule(who.ws, req.pattern, req.category)
+    if rule is None:
+        raise HTTPException(409, f"A workspace can have up to {store.MAX_RULES} rules")
+    return rule
+
+
+@app.delete("/v1/rules/{rule_id}", status_code=204)
+def delete_rule(rule_id: int, who: Principal = Depends(can_write)) -> None:
+    if not store.delete_rule(who.ws, rule_id):
+        raise HTTPException(404, "Rule not found")
+
+
+@app.get("/v1/learning")
+def learning_status(who: Principal = Depends(can_read)) -> dict[str, Any]:
+    """What this workspace has taught the categoriser, and how much it helps on unseen corrections."""
+    corrections = store.all_corrections(who.ws)
+    return {
+        "corrections": len(corrections),
+        "rules": len(store.list_rules(who.ws)),
+        "own_model": learning._model_path(who.ws).exists() if who.ws != LEGACY_WORKSPACE_ID else False,
+        "own_model_after": learning.MIN_CORRECTIONS_FOR_MODEL,
+        "accuracy": learning.accuracy(who.ws, _base_rows(), _get_state()["model"]),
+    }
+
+
+@app.post("/v1/learning/retrain", dependencies=[Depends(rate_limit_feedback)])
+def learning_retrain(who: Principal = Depends(can_own)) -> Any:
+    """Build this workspace's own model now (owners only)."""
+    if who.ws == LEGACY_WORKSPACE_ID:
+        return categorise_retrain(who)
+    result = learning.train_workspace_model(who.ws, _base_rows())
+    codes = {"busy": 409, "failed": 500, "not_enough": 422}
+    if result["status"] in codes:
+        return JSONResponse(result, status_code=codes[result["status"]])
+    return result
