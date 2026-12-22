@@ -49,3 +49,22 @@ def get_settings() -> Settings:
         feedback_rate_limit_per_minute=_int("FEEDBACK_RATE_LIMIT_PER_MINUTE", 10),
         feedback_batch_size=_int("FEEDBACK_BATCH_SIZE", 20),
     )
+
+
+MIN_API_KEY_LENGTH = 24
+
+
+def check_settings(settings: Settings) -> list[str]:
+    """Plain-language warnings about risky settings, logged once at startup."""
+    warnings: list[str] = []
+    if not settings.api_key:
+        warnings.append("EXPENSE_API_KEY is empty, so all writes are switched off (HTTP 503).")
+    elif len(settings.api_key) < MIN_API_KEY_LENGTH:
+        warnings.append(f"EXPENSE_API_KEY is shorter than {MIN_API_KEY_LENGTH} characters; use a long random key.")
+    if "*" in settings.allowed_origins:
+        warnings.append("ALLOWED_ORIGINS contains '*'; list the real web address instead.")
+    if settings.demo_data:
+        warnings.append("DEMO_DATA is on: synthetic expenses load into an empty database.")
+    if settings.rate_limit_per_minute <= 0 or settings.feedback_rate_limit_per_minute <= 0:
+        warnings.append("A rate limit is 0 or below, which blocks every request it covers.")
+    return warnings

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ml.analytics import detect_spending_anomalies, forecast_category_spend
 from ml.categoriser import ExpenseCategoriser
-from ml.config import get_settings
+from ml.config import check_settings, get_settings
 from ml import store
 from ml.data import CATEGORIES, generate_ngn_expenses_dataset
 from ml.security import (
@@ -29,7 +29,7 @@ from ml.security import (
     rate_limit_feedback,
     require_api_key,
 )
-from ml.ingestion import extract_receipt_fields, parse_bank_csv
+from ml.ingestion import EARLIEST_DATE, extract_receipt_fields, parse_bank_csv_report
 
 _STATE: dict[str, Any] = {}
 _STATE_LOCK = threading.Lock()
@@ -74,6 +74,8 @@ def _get_state() -> dict[str, Any]:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    for warning in check_settings(get_settings()):
+        log.warning("Settings: %s", warning)
     _get_state()
     yield
 
@@ -254,7 +256,7 @@ def parse_receipt_endpoint(req: ReceiptParseRequest) -> dict[str, Any]:
 )
 def import_bank_csv_endpoint(req: CsvImportRequest) -> dict[str, Any]:
     try:
-        rows = parse_bank_csv(req.csv_text, bank_hint=req.bank_hint)
+        rows, skipped = parse_bank_csv_report(req.csv_text, bank_hint=req.bank_hint)
     except csv.Error as e:  # e.g. a field over the csv module's 131072-char limit
         raise HTTPException(422, f"Unreadable CSV: {e}") from None
     if len(rows) > MAX_CSV_ROWS:
@@ -264,6 +266,8 @@ def import_bank_csv_endpoint(req: CsvImportRequest) -> dict[str, Any]:
     enriched = [{**r, **pred} for r, pred in zip(rows, model.predict_many(rows))]
     return {
         "imported_count": len(enriched),
+        "skipped_count": len(skipped),
+        "skipped": skipped[:100],
         "transactions": enriched,
     }
 
@@ -351,6 +355,8 @@ class ExpenseCreate(BaseModel):
     def _not_future(cls, v: dt.date) -> dt.date:
         if v > dt.date.today() + dt.timedelta(days=1):
             raise ValueError("date cannot be in the future")
+        if v < EARLIEST_DATE:
+            raise ValueError(f"date cannot be before {EARLIEST_DATE.isoformat()}")
         return v
 
     @field_validator("amount_ngn")

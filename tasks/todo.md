@@ -5,13 +5,17 @@ person's money kept apart, a business mode with several members, billing and a l
 Each stage is one pull request, stacked, CI green before the next. Owner checks in at the plan
 (this file) before implementation starts.
 
-## Stage 1: clean house
-- [ ] Pin GitHub Actions to commit SHAs; add Dependabot for pip, npm and actions
-- [ ] Rate limiter forgets idle visitors (bounded memory) - audit Low
-- [ ] A CSV row with no date is rejected with a clear message, not given today's date - audit Low
-- [ ] Expense dates bounded (2000-01-01 .. today + 1 year) - audit Info
-- [ ] Neutralise spreadsheet formulas in narrations before any export - audit Low
-- [ ] One settings module with a startup check; .env.example refreshed
+## Stage 1: clean house (done 2026-12-22)
+- [x] Pin GitHub Actions to commit SHAs; add Dependabot for pip, npm and actions
+- [x] Rate limiter forgets idle visitors (bounded memory) - audit Low
+- [x] A CSV row with no date is rejected with a clear message, not given today's date - audit Low
+- [x] Expense dates bounded (2000-01-01 .. today + 1 year) - audit Info
+- [x] Neutralise spreadsheet formulas in narrations before any export - audit Low
+- [x] One settings module with a startup check; .env.example refreshed
+
+Review: also found "Trans Date" (no dot) and "Value Date" headers were not read as dates, so
+those rows silently got today's date. Fixed with the same change; skipped rows are now reported
+by line number and reason only.
 
 ## Stage 2: accounts and data kept apart
 - [ ] Sign-up, email check, login, password reset, sessions (httpOnly cookie) plus personal API keys

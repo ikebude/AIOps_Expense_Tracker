@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-from datetime import datetime
+from datetime import date, datetime
 import io
 import math
 import re
@@ -43,7 +43,7 @@ def normalize_date_str(raw_date: str) -> str:
     """Normalize diverse Nigerian bank/receipt date strings into ISO 'YYYY-MM-DD'."""
     text = str(raw_date).strip()
     if not text:
-        return datetime.now().strftime("%Y-%m-%d")
+        return ""  # no date: callers decide (CSV rows are skipped, never given today's date)
     # Strip trailing time if present
     date_part = text.split()[0].strip()
 
@@ -94,12 +94,36 @@ def infer_channel_and_merchant(narration: str) -> tuple[str, str]:
     return channel, merchant
 
 
+EARLIEST_DATE = date(2000, 1, 1)
+MAX_FUTURE_DAYS = 1
+
+
+def valid_iso_date(value: str, today: date | None = None) -> bool:
+    """True when value is a real YYYY-MM-DD date between 2000-01-01 and tomorrow."""
+    try:
+        d = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return False
+    today = today or date.today()
+    return EARLIEST_DATE <= d <= date.fromordinal(today.toordinal() + MAX_FUTURE_DAYS)
+
+
 def parse_bank_csv(csv_text: str, bank_hint: str = "auto") -> list[dict[str, Any]]:
     """Parse CSV exports from GTBank, Access Bank, OPay, or Kuda into normalized records."""
+    return parse_bank_csv_report(csv_text, bank_hint)[0]
+
+
+def parse_bank_csv_report(
+    csv_text: str, bank_hint: str = "auto"
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Like parse_bank_csv, but also return the rows that were skipped and why.
+
+    Skipped rows carry only their line number and a reason, never their contents."""
+    skipped: list[dict[str, Any]] = []
     # Excel exports often start with a UTF-8 BOM, which would hide the first header (the date).
     reader = csv.DictReader(io.StringIO(csv_text.strip().lstrip("\ufeff")))
     if not reader.fieldnames:
-        return []
+        return [], skipped
 
     headers_map = {h.strip().lower(): h for h in reader.fieldnames if h}
 
@@ -118,14 +142,17 @@ def parse_bank_csv(csv_text: str, bank_hint: str = "auto") -> list[dict[str, Any
         else:
             detected_bank = "GTBank"
 
-    date_keys = ("trans. date", "transaction date", "trans. time", "date", "posting date")
+    date_keys = (
+        "trans. date", "trans date", "transaction date", "trans. time", "date", "posting date",
+        "value date", "value. date",
+    )
     narr_keys = ("remarks", "narration", "description", "details", "reference")
     debit_keys = ("debit", "money out", "withdrawal", "dr")
     credit_keys = ("credit", "money in", "deposit", "cr")
     amount_keys = ("amount", "transaction amount", "value")
 
     records: list[dict[str, Any]] = []
-    for row in reader:
+    for line_no, row in enumerate(reader, start=2):  # line 1 is the header
         raw_date = ""
         for k in date_keys:
             if k in headers_map and row.get(headers_map[k]):
@@ -172,6 +199,14 @@ def parse_bank_csv(csv_text: str, bank_hint: str = "auto") -> list[dict[str, Any
         if amount_ngn <= 0 or not narration:
             continue
 
+        iso_date = normalize_date_str(raw_date)
+        if not iso_date:
+            skipped.append({"line": line_no, "reason": "no date"})
+            continue
+        if not valid_iso_date(iso_date):
+            skipped.append({"line": line_no, "reason": "date not readable or out of range"})
+            continue
+
         channel, merchant = infer_channel_and_merchant(narration)
         if "channel" in headers_map and row.get(headers_map["channel"]):
             channel = str(row[headers_map["channel"]]).strip().upper()
@@ -180,7 +215,7 @@ def parse_bank_csv(csv_text: str, bank_hint: str = "auto") -> list[dict[str, Any
 
         records.append(
             {
-                "date": normalize_date_str(raw_date),
+                "date": iso_date,
                 "bank": detected_bank,
                 "channel": channel,
                 "merchant": merchant,
@@ -190,7 +225,7 @@ def parse_bank_csv(csv_text: str, bank_hint: str = "auto") -> list[dict[str, Any
             }
         )
 
-    return records
+    return records, skipped
 
 
 def extract_receipt_fields(raw_text: str) -> dict[str, Any]:
