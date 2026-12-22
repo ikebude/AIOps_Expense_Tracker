@@ -1,16 +1,4 @@
-export const PAGES = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'import', label: 'Import' },
-  { id: 'budgets', label: 'Budgets' },
-  { id: 'income', label: 'Income' },
-  { id: 'rules', label: 'Rules' },
-  { id: 'settings', label: 'Settings' },
-]
-
-export function pageFromHash(hash) {
-  const id = (hash || '').replace(/^#\//, '')
-  return PAGES.some((p) => p.id === id) ? id : 'overview'
-}
+import { PAGES } from '../lib/pages'
 
 export default function Nav({ page, onPage }) {
   return (

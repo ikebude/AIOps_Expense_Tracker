@@ -16,7 +16,8 @@ import {
   setWorkspaceId,
 } from './lib/api'
 import AuthScreen from './components/AuthScreen'
-import Nav, { pageFromHash } from './components/Nav'
+import Nav from './components/Nav'
+import { pageFromHash } from './lib/pages'
 import ImportPage from './components/ImportPage'
 import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'

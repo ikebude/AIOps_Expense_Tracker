@@ -6,7 +6,8 @@ import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
 import SettingsPage from './components/SettingsPage'
-import Nav, { pageFromHash } from './components/Nav'
+import Nav from './components/Nav'
+import { pageFromHash } from './lib/pages'
 import { clearSession } from './lib/api'
 
 const CATS = ['Feeding & Groceries', 'Transport & Fuel']
