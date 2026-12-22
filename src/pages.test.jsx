@@ -1,0 +1,208 @@
+import { describe, test, expect, vi, afterEach, beforeEach } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import ImportPage from './components/ImportPage'
+import BudgetsPage from './components/BudgetsPage'
+import IncomePage from './components/IncomePage'
+import RulesPage from './components/RulesPage'
+import SettingsPage from './components/SettingsPage'
+import Nav, { pageFromHash } from './components/Nav'
+import { clearSession } from './lib/api'
+
+const CATS = ['Feeding & Groceries', 'Transport & Fuel']
+const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data, blob: async () => new Blob([]) })
+
+function mockApi(routes) {
+  const f = vi.fn(async (url, opts = {}) => {
+    const u = new URL(url)
+    const key = `${opts.method ?? 'GET'} ${u.pathname}`
+    const h = routes[key]
+    if (!h) throw new Error(`unmocked ${key}`)
+    return h(opts, u)
+  })
+  vi.stubGlobal('fetch', f)
+  return f
+}
+
+beforeEach(() => {
+  sessionStorage.clear()
+  sessionStorage.setItem('et_session', 'tok')
+  sessionStorage.setItem('et_workspace', 'ws_aaaaaaaaaaaaaaaa')
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  clearSession()
+})
+
+const body = (opts) => JSON.parse(opts.body)
+
+describe('Nav', () => {
+  test('reads the page from the address and marks the current page', async () => {
+    expect(pageFromHash('#/budgets')).toBe('budgets')
+    expect(pageFromHash('#/nope')).toBe('overview')
+    expect(pageFromHash('#reset=abc')).toBe('overview')
+    const onPage = vi.fn()
+    render(<Nav page="income" onPage={onPage} />)
+    expect(screen.getByRole('link', { name: 'Income' })).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(screen.getByRole('link', { name: 'Rules' }))
+    expect(onPage).toHaveBeenCalledWith('rules')
+  })
+})
+
+describe('ImportPage', () => {
+  test('preview then save, reporting duplicates', async () => {
+    const preview = {
+      imported_count: 2, skipped_count: 1, skipped: [{ line: 9, reason: 'no date' }],
+      transactions: [
+        { date: '2026-01-05', narration: 'POS SPAR', category: 'Feeding & Groceries', amount_ngn: 900, tx_type: 'expense', bank: 'Zenith Bank' },
+        { date: '2026-01-06', narration: 'SALARY', category: 'Miscellaneous', amount_ngn: 5000, tx_type: 'income', bank: 'Zenith Bank' },
+      ],
+    }
+    const f = mockApi({
+      'POST /v1/csv/import': (o) =>
+        body(o).save
+          ? json({ ...preview, saved_count: 0, duplicate_count: 1, income_saved_count: 1, income_duplicate_count: 0 })
+          : json(preview),
+    })
+    render(<ImportPage canWrite />)
+    const file = new File(['Date,Description,Debit\n2026-01-05,POS SPAR,900\n'], 'zenith.csv', { type: 'text/csv' })
+    await userEvent.upload(screen.getByLabelText('Statement file (CSV)'), file)
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(await screen.findByText(/Found 2 rows from Zenith Bank/)).toBeInTheDocument()
+    expect(screen.getByText(/lines 9/)).toBeInTheDocument()
+    expect(screen.getByText('+₦5,000.00')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Save 2 rows/ }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved 0 expenses and 1 income rows. 1 were already saved')
+    const calls = f.mock.calls.map(([, o]) => body(o))
+    expect(calls[0].save).toBe(false)
+    expect(calls[1].save).toBe(true)
+  })
+
+  test('column names are sent as a mapping', async () => {
+    const f = mockApi({ 'POST /v1/csv/import': () => json({ imported_count: 0, skipped_count: 0, skipped: [], transactions: [] }) })
+    render(<ImportPage canWrite />)
+    await userEvent.upload(screen.getByLabelText('Statement file (CSV)'), new File(['a,b\n1,2\n'], 'x.csv', { type: 'text/csv' }))
+    await userEvent.click(screen.getByRole('button', { name: 'My bank uses different column names' }))
+    await userEvent.type(screen.getByLabelText('Date column'), 'Txn Dt')
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByText(/Nothing recognisable/)
+    expect(body(f.mock.calls[0][1]).mapping).toEqual({ date: 'Txn Dt' })
+  })
+
+  test('viewers can preview but not save', async () => {
+    render(<ImportPage canWrite={false} />)
+    expect(screen.queryByRole('button', { name: /Save/ })).toBeNull()
+  })
+})
+
+describe('BudgetsPage', () => {
+  test('shows status and saves a budget', async () => {
+    let saved = null
+    mockApi({
+      'GET /v1/budgets': () =>
+        json({ month: '2026-03', budgets: saved ? [{ category: 'Transport & Fuel', budget_ngn: 50000, spent_ngn: 60000, left_ngn: -10000, used_pct: 120, status: 'over' }] : [] }),
+      'PUT /v1/budgets/Transport%20%26%20Fuel': (o) => {
+        saved = body(o)
+        return json({ category: 'Transport & Fuel', monthly_ngn: saved.monthly_ngn })
+      },
+    })
+    render(<BudgetsPage categories={CATS} canWrite />)
+    expect(await screen.findByText(/No budgets yet/)).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('Category'), 'Transport & Fuel')
+    await userEvent.type(screen.getByLabelText('Monthly amount (₦)'), '50,000')
+    await userEvent.click(screen.getByRole('button', { name: 'Save budget' }))
+    expect(await screen.findByText(/Over by ₦10,000.00/)).toBeInTheDocument()
+    expect(saved).toEqual({ monthly_ngn: 50000 })
+  })
+})
+
+describe('IncomePage', () => {
+  test('adds income', async () => {
+    let items = []
+    mockApi({
+      'GET /v1/income': () => json({ items, total: items.length }),
+      'POST /v1/income': (o) => {
+        items = [{ id: 'INC-1', ...body(o) }]
+        return json(items[0], 201)
+      },
+    })
+    render(<IncomePage canWrite />)
+    await screen.findByText(/No income yet/)
+    await userEvent.type(screen.getByLabelText('From'), 'ACME')
+    await userEvent.type(screen.getByLabelText('What for'), 'March pay')
+    await userEvent.type(screen.getByLabelText('Amount received (₦)'), '400000')
+    await userEvent.click(screen.getByRole('button', { name: 'Add income' }))
+    expect(await screen.findByText('+₦400,000.00')).toBeInTheDocument()
+  })
+})
+
+describe('RulesPage', () => {
+  test('adds a rule and shows honest accuracy', async () => {
+    let rules = []
+    mockApi({
+      'GET /v1/rules': () => json({ rules, limit: 200 }),
+      'POST /v1/rules': (o) => {
+        rules = [{ id: 1, pattern: body(o).pattern.toUpperCase(), category: body(o).category }]
+        return json(rules[0], 201)
+      },
+      'GET /v1/learning': () =>
+        json({ corrections: 12, rules: rules.length, own_model: false, own_model_after: 20,
+               accuracy: { available: true, held_out: 3, with_your_learning: 1, shared_model_only: 0.3333 } }),
+    })
+    render(<RulesPage categories={CATS} canWrite isOwner />)
+    expect(await screen.findByText(/your learning got/)).toHaveTextContent('100%')
+    await userEvent.type(screen.getByLabelText('Contains'), 'bolt')
+    await userEvent.selectOptions(screen.getByLabelText('Category'), 'Transport & Fuel')
+    await userEvent.click(screen.getByRole('button', { name: 'Save rule' }))
+    expect(await screen.findByText('BOLT')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Rebuild/ })).toBeNull()  // under 20 corrections
+  })
+})
+
+describe('SettingsPage', () => {
+  const WS = { id: 'ws_bbbbbbbbbbbbbbbb', name: 'Shop', kind: 'business', role: 'owner', suspended: false }
+  const ME = { id: 1, email: 'ada@example.com', summary_emails: true }
+
+  test('creates an API key and shows it once', async () => {
+    let keys = []
+    mockApi({
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/members': () => json({ members: [{ id: 1, email: 'ada@example.com', role: 'owner' }] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/invites': () => json({ invites: [] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/api-keys': () => json({ api_keys: keys }),
+      'POST /v1/workspaces/ws_bbbbbbbbbbbbbbbb/api-keys': (o) => {
+        keys = [{ id: 1, name: body(o).name, prefix: 'etk_abcdef', revoked_at: null }]
+        return json({ id: 1, name: body(o).name, key: 'etk_abcdefSECRET', prefix: 'etk_abcdef' }, 201)
+      },
+    })
+    render(<SettingsPage workspace={WS} me={ME} onWorkspaceCreated={vi.fn()} onWorkspaceClosed={vi.fn()} />)
+    await userEvent.type(screen.getByLabelText('Key name'), 'Sheet')
+    await userEvent.click(screen.getByRole('button', { name: 'Create key' }))
+    expect(await screen.findByText('etk_abcdefSECRET')).toBeInTheDocument()
+    expect(screen.getByText(/won't be shown again/)).toBeInTheDocument()
+  })
+
+  test('closing needs the exact name', async () => {
+    const closed = vi.fn()
+    mockApi({
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/members': () => json({ members: [] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/invites': () => json({ invites: [] }),
+      'GET /v1/workspaces/ws_bbbbbbbbbbbbbbbb/api-keys': () => json({ api_keys: [] }),
+      'POST /v1/workspaces/ws_bbbbbbbbbbbbbbbb/close': () => json({ detail: 'Closed', expenses_deleted: 0 }),
+    })
+    render(<SettingsPage workspace={WS} me={ME} onWorkspaceCreated={vi.fn()} onWorkspaceClosed={closed} />)
+    const btn = screen.getByRole('button', { name: 'Close workspace' })
+    expect(btn).toBeDisabled()
+    await userEvent.type(screen.getByLabelText('Type the workspace name to confirm'), 'Shop')
+    await userEvent.click(btn)
+    await waitFor(() => expect(closed).toHaveBeenCalled())
+  })
+
+  test('members of a personal workspace see no people or close sections', () => {
+    render(
+      <SettingsPage workspace={{ ...WS, kind: 'personal', role: 'member' }} me={ME} onWorkspaceCreated={vi.fn()} onWorkspaceClosed={vi.fn()} />,
+    )
+    expect(screen.queryByRole('heading', { name: 'People' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'API keys' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Close this workspace' })).toBeNull()
+  })
+})

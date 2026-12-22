@@ -27,6 +27,18 @@ export default function SummaryCards({ summary, month, onMonth }) {
           <p className="stat-label">Expenses</p>
           <p className="stat-value">{summary.count}</p>
         </div>
+        {summary.income_ngn > 0 && (
+          <>
+            <div>
+              <p className="stat-label">Income</p>
+              <p className="stat-value">{formatNGN(summary.income_ngn)}</p>
+            </div>
+            <div>
+              <p className="stat-label">{summary.net_ngn >= 0 ? 'Left over' : 'Overspent'}</p>
+              <p className="stat-value">{formatNGN(Math.abs(summary.net_ngn))}</p>
+            </div>
+          </>
+        )}
         <div>
           <p className="stat-label">Vs previous month</p>
           <p className="stat-value">

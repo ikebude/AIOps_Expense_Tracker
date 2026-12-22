@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { changeCategory, deleteExpense } from '../lib/api'
 import { formatNGN } from '../lib/format'
 
 function Anomaly({ a }) {
@@ -14,10 +16,68 @@ function Anomaly({ a }) {
 
 const isAuto = (e) => e.category_source !== 'user' && e.category_source !== 'seed'
 
-export default function ExpenseList({ items, total, onLoadMore }) {
+function Category({ e, categories, canWrite, onChanged, onError }) {
+  if (!canWrite || !categories?.length) {
+    return (
+      <>
+        {e.category}
+        {isAuto(e) && <span className="tag">auto</span>}
+      </>
+    )
+  }
+  return (
+    <>
+      <select
+        className="inline-select"
+        aria-label={`Category for ${e.merchant || e.narration}`}
+        value={e.category}
+        onChange={async (ev) => {
+          try {
+            onChanged(await changeCategory(e.id, ev.target.value))
+          } catch (err) {
+            onError(err.message)
+          }
+        }}
+      >
+        {categories.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+      </select>
+      {isAuto(e) && <span className="tag">auto</span>}
+    </>
+  )
+}
+
+export default function ExpenseList({ items, total, onLoadMore, categories, canWrite, onChanged, onDeleted }) {
+  const [error, setError] = useState('')
+  const remove = async (e) => {
+    try {
+      await deleteExpense(e.id)
+      onDeleted?.(e.id)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+  const cat = (e) => (
+    <Category e={e} categories={categories} canWrite={canWrite} onChanged={(r) => onChanged?.(r)} onError={setError} />
+  )
+  const del = (e) =>
+    canWrite && (
+      <button type="button" className="link" onClick={() => remove(e)} aria-label={`Delete ${e.merchant || e.narration} on ${e.date}`}>
+        Delete
+      </button>
+    )
   return (
     <section className="card" aria-labelledby="list-h">
       <h2 id="list-h">Expenses</h2>
+      {canWrite && <p className="hint">Change a category to teach the app how you sort that merchant.</p>}
+      {error && (
+        <p className="field-err" role="alert">
+          {error}
+        </p>
+      )}
       <ul className="cards">
         {items.map((e) => (
           <li key={e.id}>
@@ -27,10 +87,11 @@ export default function ExpenseList({ items, total, onLoadMore }) {
             </div>
             <div>{e.merchant || e.narration}</div>
             <div className="meta">
-              {e.category}
-              {isAuto(e) && <span className="tag">auto</span>}
+              {cat(e)}
+              {e.tag && <span className="tag">{e.tag}</span>}
             </div>
             <Anomaly a={e.anomaly} />
+            {del(e)}
           </li>
         ))}
       </ul>
@@ -42,6 +103,7 @@ export default function ExpenseList({ items, total, onLoadMore }) {
             <th scope="col">Merchant / narration</th>
             <th scope="col">Category</th>
             <th scope="col" className="num">Amount</th>
+            {canWrite && <th scope="col"><span className="sr-only">Actions</span></th>}
           </tr>
         </thead>
         <tbody>
@@ -53,10 +115,11 @@ export default function ExpenseList({ items, total, onLoadMore }) {
                 <Anomaly a={e.anomaly} />
               </td>
               <td>
-                {e.category}
-                {isAuto(e) && <span className="tag">auto</span>}
+                {cat(e)}
+                {e.tag && <span className="tag">{e.tag}</span>}
               </td>
               <td className="num">{formatNGN(e.amount_ngn)}</td>
+              {canWrite && <td>{del(e)}</td>}
             </tr>
           ))}
         </tbody>

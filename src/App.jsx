@@ -11,10 +11,17 @@ import {
   getWorkspaceId,
   listExpenses,
   logout,
+  downloadExport,
   setSession,
   setWorkspaceId,
 } from './lib/api'
 import AuthScreen from './components/AuthScreen'
+import Nav, { pageFromHash } from './components/Nav'
+import ImportPage from './components/ImportPage'
+import BudgetsPage from './components/BudgetsPage'
+import IncomePage from './components/IncomePage'
+import RulesPage from './components/RulesPage'
+import SettingsPage from './components/SettingsPage'
 import SummaryCards from './components/SummaryCards'
 import ExpenseForm from './components/ExpenseForm'
 import ReceiptParser from './components/ReceiptParser'
@@ -25,7 +32,7 @@ import { EmptyState, ErrorState, Skeleton } from './components/StatusStates'
 
 const PAGE = 50
 
-function Dashboard({ onAuthLost }) {
+function Overview({ onAuthLost, canWrite, onCategories }) {
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
   const [categories, setCategories] = useState([])
@@ -55,6 +62,7 @@ function Dashboard({ onAuthLost }) {
           listExpenses({ month: m ?? undefined, limit: PAGE }),
         ])
         setCategories(c.categories)
+        onCategories?.(c.categories)
         setSummary(s)
         setList(l)
         setStatus('ready')
@@ -68,7 +76,7 @@ function Dashboard({ onAuthLost }) {
         setStatus('error')
       }
     },
-    [loadForecast, onAuthLost],
+    [loadForecast, onAuthLost, onCategories],
   )
 
   useEffect(() => {
@@ -112,6 +120,25 @@ function Dashboard({ onAuthLost }) {
     }
   }
 
+  const onChanged = (row) => {
+    setList((l) => ({ ...l, items: l.items.map((x) => (x.id === row.id ? { ...x, ...row } : x)) }))
+    refreshSummary(month)
+  }
+
+  const onDeleted = (id) => {
+    setList((l) => ({ items: l.items.filter((x) => x.id !== id), total: l.total - 1 }))
+    refreshSummary(month)
+    loadForecast()
+  }
+
+  const download = (format) => async () => {
+    try {
+      await downloadExport(format, month ?? summary?.month ?? undefined)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+
   const demo = Boolean(summary?.demo_data)
 
   return (
@@ -131,8 +158,8 @@ function Dashboard({ onAuthLost }) {
         <main className="grid">
           <div className="col">
             <SummaryCards summary={summary} month={month} onMonth={onMonth} />
-            <ExpenseForm categories={categories} prefill={prefill} onCreated={onCreated} />
-            <ReceiptParser onParsed={setPrefill} />
+            {canWrite && <ExpenseForm categories={categories} prefill={prefill} onCreated={onCreated} />}
+            {canWrite && <ReceiptParser onParsed={setPrefill} />}
           </div>
           <div className="col">
             {/* Forecast first: below a 50-row list it was ~6,500 px down on a phone. */}
@@ -149,15 +176,51 @@ function Dashboard({ onAuthLost }) {
             {list.items.length === 0 ? (
               <section className="card">
                 <EmptyState />
+                {canWrite && (
+                  <p className="hint">
+                    Fastest start: <a href="#/import">import a bank statement</a>, or add an expense on the left.
+                  </p>
+                )}
               </section>
             ) : (
-              <ExpenseList items={list.items} total={list.total} onLoadMore={loadMore} />
+              <>
+                <ExpenseList
+                  items={list.items}
+                  total={list.total}
+                  onLoadMore={loadMore}
+                  categories={categories}
+                  canWrite={canWrite}
+                  onChanged={onChanged}
+                  onDeleted={onDeleted}
+                />
+                <div className="actions">
+                  <button type="button" onClick={download('csv')}>
+                    Download CSV
+                  </button>
+                  <button type="button" onClick={download('xlsx')}>
+                    Download Excel
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </main>
       )}
     </>
   )
+}
+
+function CategoryLoader({ onCategories }) {
+  useEffect(() => {
+    let alive = true
+    getCategories()
+      .then((c) => alive && onCategories(c.categories))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [onCategories])
+  return null
 }
 
 const pickWorkspace = (list) => {
@@ -172,8 +235,26 @@ export default function App() {
   const [user, setUser] = useState(null)
   const [workspaces, setWorkspaces] = useState([])
   const [wsId, setWsId] = useState('')
+  const [page, setPage] = useState(() => pageFromHash(window.location.hash))
+  const [categories, setCategories] = useState([])
 
-  const applyWorkspaces = useCallback((list) => {
+  useEffect(() => {
+    const onHash = () => setPage(pageFromHash(window.location.hash))
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  const goto = (id) => {
+    setPage(id)
+    try {
+      window.history.replaceState(null, '', `#/${id}`)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const applyWorkspaces = useCallback((list, prefer) => {
+    if (prefer) setWorkspaceId(prefer)
     const id = pickWorkspace(list)
     setWorkspaces(list)
     setWsId(id)
@@ -228,6 +309,47 @@ export default function App() {
   }
 
   const current = workspaces.find((w) => w.id === wsId)
+  const canWrite = current?.role === 'owner' || current?.role === 'member'
+
+  const refreshWorkspaces = async (prefer) => {
+    try {
+      const me = await getMe()
+      setUser(me.user)
+      applyWorkspaces(me.workspaces, prefer)
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) signedOut()
+    }
+  }
+
+  const onCategories = useCallback((c) => setCategories(c), [])
+
+  const body = () => {
+    switch (page) {
+      case 'import':
+        return <ImportPage canWrite={canWrite} />
+      case 'budgets':
+        return <BudgetsPage categories={categories} canWrite={canWrite} />
+      case 'income':
+        return <IncomePage canWrite={canWrite} />
+      case 'rules':
+        return <RulesPage categories={categories} canWrite={canWrite} isOwner={current?.role === 'owner'} />
+      case 'settings':
+        return (
+          <SettingsPage
+            workspace={current}
+            me={user}
+            onWorkspaceCreated={(ws) => refreshWorkspaces(ws.id)}
+            onWorkspaceClosed={() => {
+              setWorkspaceId('')
+              refreshWorkspaces()
+              goto('overview')
+            }}
+          />
+        )
+      default:
+        return <Overview onAuthLost={signedOut} canWrite={canWrite} onCategories={onCategories} />
+    }
+  }
 
   return (
     <div className="app">
@@ -265,11 +387,19 @@ export default function App() {
         ) : (
           <Skeleton rows={2} label="Signing in" />
         ))}
+      {auth === 'ready' && <Nav page={page} onPage={goto} />}
       {auth === 'ready' &&
         (current?.suspended ? (
           <ErrorState message="This workspace is suspended. Contact support." />
+        ) : current ? (
+          <div key={`${wsId}-${page}`} className="page">
+            {page !== 'overview' && categories.length === 0 && (
+              <CategoryLoader onCategories={onCategories} />
+            )}
+            {body()}
+          </div>
         ) : (
-          <Dashboard key={wsId} onAuthLost={signedOut} />
+          <ErrorState message="You're not in any workspace yet." />
         ))}
     </div>
   )

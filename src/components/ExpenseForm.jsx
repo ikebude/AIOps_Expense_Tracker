@@ -5,7 +5,7 @@ import { parseAmount } from '../lib/format'
 const today = () => new Date().toISOString().slice(0, 10)
 
 export default function ExpenseForm({ categories, prefill, onCreated }) {
-  const [form, setForm] = useState({ date: today(), merchant: '', narration: '', amount: '', category: '' })
+  const [form, setForm] = useState({ date: today(), merchant: '', narration: '', amount: '', category: '', tag: '' })
   const [errors, setErrors] = useState({})
   const [suggestion, setSuggestion] = useState(null)
   const [message, setMessage] = useState('')
@@ -61,10 +61,16 @@ export default function ExpenseForm({ categories, prefill, onCreated }) {
         narration: form.narration.trim(),
         amount_ngn: amount,
         category: form.category || null,
+        tag: form.tag.trim(),
       })
-      setForm({ date: form.date, merchant: '', narration: '', amount: '', category: '' })
+      setForm({ date: form.date, merchant: '', narration: '', amount: '', category: '', tag: form.tag })
       setSuggestion(null)
-      setMessage('Expense added')
+      const a = created.budget_alert
+      setMessage(
+        a
+          ? `Expense added. ${a.category} is ${a.level >= 100 ? 'over its budget' : 'at 80% of its budget'} this month.`
+          : 'Expense added',
+      )
       onCreated(created)
     } catch (err) {
       setMessage('')
@@ -111,6 +117,10 @@ export default function ExpenseForm({ categories, prefill, onCreated }) {
             </option>
           ))}
         </select>
+      </label>
+      <label className="field">
+        <span>Tag or project (optional)</span>
+        <input value={form.tag} onChange={set('tag')} maxLength={40} />
       </label>
       {suggestion && (
         <p className="suggestion">

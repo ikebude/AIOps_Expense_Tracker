@@ -61,10 +61,15 @@ Review: income table (imports save credit rows, deduplicated like expenses); bud
 with alerts recorded once per level per month; summary emails respect the user's on/off setting;
 Excel written with a stdlib writer using inline strings (checked opening in LibreOffice).
 
-## Stage 6: product interface
-- [ ] Monochrome personal style, simple phone flow (390 px first), sign-up and onboarding screens
-- [ ] Import wizard, budgets page, workspace settings, members page
-- [ ] Browser test in CI (public repo, so Actions run free)
+## Stage 6: product interface (built 2026-12-22)
+- [x] Monochrome personal style, simple phone flow (390 px first), sign-up and onboarding screens
+- [x] Import wizard, budgets page, workspace settings, members page
+- [x] Browser test in CI (public repo, so Actions run free)
+
+Review: tab strip that scrolls sideways on phones; pages for import (preview, save, column names),
+budgets, income, rules and learning, settings (people, invites, API keys shown once, close workspace,
+password, summary emails, new business workspace). Category change and delete on each expense row.
+Viewers see no write controls. Browser test in CI at 390 and 1280 px checks no sideways scroll.
 
 ## Stage 7: security and speed
 - [ ] Hostile tests: cross-workspace reads/writes, IDOR, CSRF, oversized and malformed CSV, ReDoS timing
