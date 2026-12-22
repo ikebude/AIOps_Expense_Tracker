@@ -23,14 +23,38 @@ def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Ke
 
 
 class SlidingWindowRateLimiter:
-    def __init__(self) -> None:
+    """Per-key sliding window. Idle keys are forgotten, so memory stays bounded."""
+
+    def __init__(self, max_keys: int = 50_000, sweep_every: int = 1_000) -> None:
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._max_keys = max_keys
+        self._sweep_every = sweep_every
+        self._calls = 0
+        self._longest_window = 60.0
+
+    def __len__(self) -> int:
+        return len(self._hits)
+
+    def _sweep(self, now: float) -> None:
+        """Drop keys whose newest hit is older than the longest window seen."""
+        stale = [k for k, q in self._hits.items() if not q or now - q[-1] >= self._longest_window]
+        for k in stale:
+            del self._hits[k]
+        # Still too many live keys (e.g. a flood of new addresses): drop the oldest-active ones.
+        overflow = len(self._hits) - (self._max_keys - 1)  # leave room for the new key
+        if overflow > 0:
+            for k in sorted(self._hits, key=lambda k: self._hits[k][-1])[:overflow]:
+                del self._hits[k]
 
     def hit(self, key: str, limit: int, window_s: float = 60.0) -> float | None:
         """Return None if allowed, else seconds until a retry would be allowed."""
         now = time.monotonic()
         with self._lock:
+            self._longest_window = max(self._longest_window, window_s)
+            self._calls += 1
+            if self._calls % self._sweep_every == 0 or len(self._hits) >= self._max_keys:
+                self._sweep(now)
             q = self._hits.setdefault(key, deque())
             while q and now - q[0] >= window_s:
                 q.popleft()

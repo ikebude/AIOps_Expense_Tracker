@@ -129,7 +129,7 @@ def test_csv_import_of_5000_rows_is_batched(make_client):
     ]
 
     c = make_client(EXPENSE_API_KEY="k" * 32, RATE_LIMIT_PER_MINUTE=1000)
-    csv_text = "Remarks,Debit\n" + "POS PUR SHOPRITE LEKKI,1500\n" * 5000
+    csv_text = "Date,Remarks,Debit\n" + "02-Jan-2026,POS PUR SHOPRITE LEKKI,1500\n" * 5000
     t0 = time.monotonic()
     r = c.post("/v1/csv/import", json={"csv_text": csv_text}, headers={"X-API-Key": "k" * 32})
     assert r.status_code == 200 and r.json()["imported_count"] == 5000
