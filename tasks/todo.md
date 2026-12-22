@@ -1,3 +1,65 @@
+# SaaS rebuild plan (2026-12-22)
+
+Goal: turn the single-user tracker into a hosted product people sign up for, with each
+person's money kept apart, a business mode with several members, billing and a live address.
+Each stage is one pull request, stacked, CI green before the next. Owner checks in at the plan
+(this file) before implementation starts.
+
+## Stage 1: clean house
+- [ ] Pin GitHub Actions to commit SHAs; add Dependabot for pip, npm and actions
+- [ ] Rate limiter forgets idle visitors (bounded memory) - audit Low
+- [ ] A CSV row with no date is rejected with a clear message, not given today's date - audit Low
+- [ ] Expense dates bounded (2000-01-01 .. today + 1 year) - audit Info
+- [ ] Neutralise spreadsheet formulas in narrations before any export - audit Low
+- [ ] One settings module with a startup check; .env.example refreshed
+
+## Stage 2: accounts and data kept apart
+- [ ] Sign-up, email check, login, password reset, sessions (httpOnly cookie) plus personal API keys
+- [ ] Every expense, correction and budget belongs to a workspace; every query filters by it
+- [ ] Workspace types: personal (one person) and business (owner, member, viewer roles, invites)
+- [ ] Reads now need login - closes the audit's open-reads finding
+- [ ] Admin console: workspaces, users, plan, disable
+- [ ] Migration that moves the old single store into a first workspace
+
+## Stage 3: better imports
+- [ ] Parser tests on realistic exports for GTBank, Access, OPay, Kuda (shapes only, no real data
+      unless the owner gives his own statements)
+- [ ] More banks: Zenith, UBA, First Bank, Moniepoint, PalmPay, Wema/ALAT (column-mapping fallback for
+      unknown layouts)
+- [ ] Duplicate detection on re-import
+- [ ] Receipt photos through OCR (optional, behind a setting) - pasted text stays
+
+## Stage 4: categories that learn per workspace
+- [ ] Each workspace's corrections retrain its own model on top of the shared one
+- [ ] Rules ("narration contains X -> category Y") the user can write
+- [ ] Honest accuracy shown per workspace (held-out, not in-sample)
+
+## Stage 5: money features
+- [ ] Income, budgets per category, alerts when a budget is nearly spent
+- [ ] Monthly summary by email (WhatsApp later); outbox so mail can be checked before it goes
+- [ ] Business mode: tags/projects, export to CSV and Excel (formula-safe)
+
+## Stage 6: product interface
+- [ ] Monochrome personal style, simple phone flow (390 px first), sign-up and onboarding screens
+- [ ] Import wizard, budgets page, workspace settings, members page
+- [ ] Browser test in CI (public repo, so Actions run free)
+
+## Stage 7: security and speed
+- [ ] Hostile tests: cross-workspace reads/writes, IDOR, CSRF, oversized and malformed CSV, ReDoS timing
+- [ ] Stored statement files encrypted at rest; data download and account close
+- [ ] Bulk import of 10k rows in a few seconds; p95 API timings recorded
+
+## Stage 8: billing, docs, going live
+- [ ] Free personal tier, paid personal-plus and business tiers through Paystack (placeholder prices)
+- [ ] User guide, privacy notice draft, GOING_LIVE.md
+- [ ] Dockerfiles hardened, Caddy, backups and restore drill
+
+## Owner decisions (not blocking stages 1-7)
+- Host + domain, email provider, Paystack account, real prices
+- Whether to share one of his own bank statements (with numbers he picks) to test parsers on real layouts
+
+---
+
 # Build plan — expense workstream (tasks/BUILD_SPEC.md)
 
 - [x] 1 Pin Python deps, CI on 3.13
