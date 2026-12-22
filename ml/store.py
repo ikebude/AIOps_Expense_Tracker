@@ -42,10 +42,13 @@ CREATE TABLE IF NOT EXISTS corrections (
 _MIGRATIONS = (
     ("expenses", "workspace_id", f"TEXT NOT NULL DEFAULT '{LEGACY_WORKSPACE_ID}'"),
     ("corrections", "workspace_id", f"TEXT NOT NULL DEFAULT '{LEGACY_WORKSPACE_ID}'"),
+    ("expenses", "fingerprint", "TEXT"),
 )
 _INDEXES = """
 CREATE INDEX IF NOT EXISTS ix_expenses_ws_date ON expenses(workspace_id, date);
 CREATE INDEX IF NOT EXISTS ix_corrections_ws ON corrections(workspace_id, applied);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_expenses_ws_fp ON expenses(workspace_id, fingerprint)
+  WHERE fingerprint IS NOT NULL;
 """
 
 
@@ -125,6 +128,7 @@ def _row_to_expense(r: sqlite3.Row) -> dict[str, Any]:
     d["amount_ngn"] = d.pop("amount_kobo") / 100
     d.pop("created_at", None)
     d.pop("workspace_id", None)
+    d.pop("fingerprint", None)
     return d
 
 
@@ -155,6 +159,28 @@ def insert_expense(
         )
         row = c.execute("SELECT * FROM expenses WHERE workspace_id = ? AND id = ?", (ws, exp_id)).fetchone()
     return _row_to_expense(row)
+
+
+def insert_imported(ws: str, rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Save imported rows that carry a ``fingerprint``; rows already saved are left alone.
+
+    Returns (saved, duplicates)."""
+    created = now_iso()
+    with connect() as c:
+        before = c.total_changes
+        c.executemany(
+            "INSERT OR IGNORE INTO expenses (id, workspace_id, date, merchant, narration, channel, bank, amount_kobo,"
+            " category, category_source, category_confidence, created_at, fingerprint)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                (f"EXP-{uuid.uuid4().hex[:12]}", ws, r["date"], r["merchant"], r["narration"], r["channel"],
+                 r["bank"], to_kobo(r["amount_ngn"]), r["category"], r["category_source"],
+                 r.get("category_confidence"), created, r["fingerprint"])
+                for r in rows
+            ],
+        )
+        saved = c.total_changes - before
+    return saved, len(rows) - saved
 
 
 def seed_rows(ws: str, rows: list[dict[str, Any]]) -> None:

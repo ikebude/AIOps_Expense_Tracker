@@ -13,7 +13,7 @@ A personal and small-business expense tracker for Naira (NGN) bank data. Generic
 > **All metrics below are on a synthetic, deterministically generated dataset (`ml/data.py`, seed 42). They show the pipeline works, not real-world accuracy.** Any "Demo data" in the dashboard is the same synthetic data and is opt-in (`DEMO_DATA=1`).
 
 1. **NGN-tuned classifier**: word + char-wb TF-IDF with calibrated logistic regression, a keyword-rule fallback, and queued user-feedback retraining.
-2. **Bank CSV and receipt-text ingestion**: CSV parsers for GTBank, Access Bank, OPay and Kuda (smoke-tested on one small sample each), plus a regex parser for pasted receipt text. There is no OCR: the parser takes text, not images. Use an external OCR tool first if you have photos.
+2. **Bank CSV and receipt ingestion**: CSV imports for GTBank, Access Bank, OPay, Kuda, Zenith, UBA, First Bank, Moniepoint, PalmPay and Wema/ALAT. The importer finds the table under the account-details block, reads the bank's name from that block, and accepts a column mapping for any other layout. Importing with `save` stores the expense rows and skips rows already saved, so the same statement can be imported twice safely. The layouts are synthetic (`tests/fixtures/banks/`) and not yet checked against real statements. Receipts: a regex parser for pasted text, and optional photo reading with Tesseract OCR (`requirements-ocr.txt`, `RECEIPT_OCR=1`).
 3. **MAD anomaly detection**: per-category median absolute deviation scoring, so lumpy legitimate spends such as rent do not skew the baseline.
 4. **Spend forecast**: level + damped-trend exponential smoothing with a fixed December x1.14 index (no estimated seasonal component), 3-month horizon.
 5. **Dashboard**: expenses only (no income tracking, because the ML pipeline has no income model), NGN formatting, light/dark theme, mobile-first.
@@ -130,7 +130,8 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 | `GET /v1/summary?month=YYYY-MM` | viewer | month total, per-category totals, change vs previous month |
 | `GET /v1/forecast?horizon_months=1..12` | viewer | spend forecast (history plus next months); 422 with fewer than 3 months of history |
 | `POST /v1/expenses` | member | add an expense (auto-categorised unless `category` is given); amounts stored as integer kobo |
-| `POST /v1/csv/import` | member | parse a bank CSV and label rows (does not store them) |
+| `POST /v1/csv/import` | member | parse a bank CSV and label rows; `mapping` names your columns for an unfamiliar layout; `save: true` stores the expense rows and reports `saved_count` and `duplicate_count` (income rows wait for the money features) |
+| `POST /v1/receipt/photo` | member | read a JPEG or PNG receipt (base64, up to 5 MB) with OCR and parse it; 503 unless the server has OCR switched on |
 | `POST /v1/categorise/feedback` | member | save a correction in this workspace (202); only the server owner's corrections retrain the shared model |
 | `POST /v1/categorise/retrain` | server owner | retrain now from queued corrections; builds a new model and swaps it in only on success |
 

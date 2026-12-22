@@ -29,13 +29,18 @@ Review: control plane ported from LoanLens (scrypt, hashed tokens and keys, audi
 The shared model now learns only from the server owner's corrections; every workspace's corrections
 are stored for stage 4. Old EXPENSE_API_KEY opens only the "Before accounts" workspace.
 
-## Stage 3: better imports
-- [ ] Parser tests on realistic exports for GTBank, Access, OPay, Kuda (shapes only, no real data
+## Stage 3: better imports (built 2026-12-22)
+- [x] Parser tests on realistic exports for GTBank, Access, OPay, Kuda (shapes only, no real data
       unless the owner gives his own statements)
-- [ ] More banks: Zenith, UBA, First Bank, Moniepoint, PalmPay, Wema/ALAT (column-mapping fallback for
+- [x] More banks: Zenith, UBA, First Bank, Moniepoint, PalmPay, Wema/ALAT (column-mapping fallback for
       unknown layouts)
-- [ ] Duplicate detection on re-import
-- [ ] Receipt photos through OCR (optional, behind a setting) - pasted text stays
+- [x] Duplicate detection on re-import
+- [x] Receipt photos through OCR (optional, behind a setting) - pasted text stays
+
+Review: header row found under account-details blocks; bank read from that block; column mapping
+for unknown layouts; DR/CR suffixes and Type columns. Saved imports carry a fingerprint (date, kobo,
+narration, type, repeat number) with a unique index per workspace. Layouts are synthetic until real
+statements are tested. OCR is optional (503 until installed and RECEIPT_OCR=1).
 
 ## Stage 4: categories that learn per workspace
 - [ ] Each workspace's corrections retrain its own model on top of the shared one

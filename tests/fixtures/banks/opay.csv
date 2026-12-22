@@ -1,0 +1,4 @@
+OPay Account Statement
+Trans. Time,Value Date,Description,Debit(₦),Credit(₦),Balance After(₦),Channel,Transaction Reference
+19 Nov 2025 18:10:33,19 Nov 2025,Airtime/Data MTN DATA BUNDLE 40GB MONTHLY,"15,000.00",--,"85,000.00",USSD,OP2511190001
+20 Nov 2025 09:01:02,20 Nov 2025,Transfer from EMEKA,--,"20,000.00","105,000.00",App,OP2511200002

@@ -1,4 +1,4 @@
-"""Nigerian Bank CSV Statement Importer (GTBank, Access, OPay, Kuda) & Receipt Text Parser."""
+"""Nigerian bank and wallet CSV statement importer, and receipt text parser."""
 
 from __future__ import annotations
 
@@ -108,72 +108,150 @@ def valid_iso_date(value: str, today: date | None = None) -> bool:
     return EARLIEST_DATE <= d <= date.fromordinal(today.toordinal() + MAX_FUTURE_DAYS)
 
 
+SUPPORTED_BANKS = (
+    "GTBank", "Access Bank", "OPay", "Kuda", "Zenith Bank", "UBA", "First Bank", "Moniepoint", "PalmPay",
+    "Wema/ALAT",
+)
+
+# Bank names as they appear in the lines above an export's header row (account summary blocks).
+_BANK_NAMES = (
+    ("guaranty trust", "GTBank"), ("gtbank", "GTBank"), ("gtco", "GTBank"), ("access bank", "Access Bank"),
+    ("opay", "OPay"), ("kuda", "Kuda"), ("zenith", "Zenith Bank"), ("united bank for africa", "UBA"),
+    ("uba", "UBA"), ("first bank", "First Bank"), ("firstbank", "First Bank"), ("moniepoint", "Moniepoint"),
+    ("palmpay", "PalmPay"), ("wema", "Wema/ALAT"), ("alat", "Wema/ALAT"),
+)
+
+# Column names seen across Nigerian bank and wallet exports, in priority order. Real exports vary
+# by bank, channel (internet banking, app, branch) and year, so names are matched after
+# normalising (lower case, no "(₦)"/"(NGN)" suffix, single spaces).
+COLUMN_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "date": (
+        "trans. date", "trans date", "transaction date", "trans. time", "date", "posting date", "post date",
+        "date posted", "tran date", "txn date", "transaction time", "value date", "value. date",
+    ),
+    "narration": (
+        "remarks", "narration", "description", "details", "transaction details", "transaction description",
+        "narrative", "particulars", "reference",
+    ),
+    "debit": ("debit", "money out", "withdrawal", "withdrawals", "dr", "debit amount", "debits", "paid out"),
+    "credit": ("credit", "money in", "deposit", "deposits", "cr", "credit amount", "credits", "paid in"),
+    "amount": ("amount", "transaction amount", "value", "amount ngn"),
+    "type": ("trans. type", "transaction type", "type", "dr/cr", "debit/credit", "direction"),
+    "channel": ("channel",),
+    "merchant": ("merchant",),
+}
+MAPPABLE = ("date", "narration", "debit", "credit", "amount", "type")
+_HEADER_SCAN_LINES = 40
+
+
+def _norm_header(h: str) -> str:
+    text = re.sub(r"\(.*?\)", "", str(h or "")).lower().replace("\u00a0", " ")
+    text = " ".join(text.split()).strip(" :")
+    return re.sub(r"\s*(₦|ngn)$", "", text).strip()
+
+
+def _find_header(lines: list[str]) -> int:
+    """Index of the header row: exports often start with account details above the table."""
+    wanted = set(COLUMN_SYNONYMS["date"])
+    money = set(COLUMN_SYNONYMS["debit"] + COLUMN_SYNONYMS["credit"] + COLUMN_SYNONYMS["amount"])
+    for i, line in enumerate(lines[:_HEADER_SCAN_LINES]):
+        try:
+            cells = {_norm_header(c) for c in next(csv.reader([line]))}
+        except (csv.Error, StopIteration):
+            continue
+        if cells & wanted and cells & money:
+            return i
+    return 0
+
+
+def _bank_from_preamble(lines: list[str]) -> str | None:
+    text = " ".join(lines).lower()
+    for needle, bank in _BANK_NAMES:
+        if re.search(rf"\b{re.escape(needle)}\b", text):
+            return bank
+    return None
+
+
+def _bank_from_headers(header_set: set[str]) -> str | None:
+    if "trans. date" in header_set or "value date" in header_set and "remarks" in header_set:
+        return "GTBank"
+    if "transaction date" in header_set and "narration" in header_set and "debit" in header_set:
+        return "Access Bank"
+    if "trans. time" in header_set or "channel" in header_set and "trans. type" in header_set:
+        return "OPay"
+    if "money out" in header_set or "money in" in header_set:
+        return "Kuda"
+    return None
+
+
 def parse_bank_csv(csv_text: str, bank_hint: str = "auto") -> list[dict[str, Any]]:
-    """Parse CSV exports from GTBank, Access Bank, OPay, or Kuda into normalized records."""
+    """Parse a Nigerian bank or wallet CSV export into normalized records."""
     return parse_bank_csv_report(csv_text, bank_hint)[0]
 
 
 def parse_bank_csv_report(
-    csv_text: str, bank_hint: str = "auto"
+    csv_text: str, bank_hint: str = "auto", mapping: dict[str, str] | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Like parse_bank_csv, but also return the rows that were skipped and why.
 
+    ``mapping`` names the file's own columns for an unfamiliar layout, e.g.
+    ``{"date": "Txn Dt", "narration": "Memo", "debit": "Out"}``; it wins over the built-in names.
     Skipped rows carry only their line number and a reason, never their contents."""
     skipped: list[dict[str, Any]] = []
     # Excel exports often start with a UTF-8 BOM, which would hide the first header (the date).
-    reader = csv.DictReader(io.StringIO(csv_text.strip().lstrip("\ufeff")))
+    lines = csv_text.strip().lstrip("\ufeff").splitlines()
+    if not lines:
+        return [], skipped
+    mapping = {k: _norm_header(v) for k, v in (mapping or {}).items() if k in MAPPABLE and v}
+    header_at = _find_header(lines)
+    if mapping:  # the named columns locate the header row
+        for i, line in enumerate(lines[:_HEADER_SCAN_LINES]):
+            try:
+                cells = {_norm_header(c) for c in next(csv.reader([line]))}
+            except (csv.Error, StopIteration):
+                continue
+            if set(mapping.values()) <= cells:
+                header_at = i
+                break
+    reader = csv.DictReader(io.StringIO("\n".join(lines[header_at:])))
     if not reader.fieldnames:
         return [], skipped
 
-    headers_map = {h.strip().lower(): h for h in reader.fieldnames if h}
+    headers_map: dict[str, str] = {}
+    for h in reader.fieldnames:
+        if h and _norm_header(h) not in headers_map:
+            headers_map[_norm_header(h)] = h
 
-    # Detect bank if auto
-    detected_bank = bank_hint
-    if bank_hint.lower() == "auto":
-        header_set = set(headers_map.keys())
-        if "trans. date" in header_set or "value date" in header_set and "remarks" in header_set:
-            detected_bank = "GTBank"
-        elif "transaction date" in header_set and "narration" in header_set and "debit" in header_set:
-            detected_bank = "Access Bank"
-        elif "trans. time" in header_set or "channel" in header_set and "trans. type" in header_set:
-            detected_bank = "OPay"
-        elif "money out" in header_set or "money in" in header_set:
-            detected_bank = "Kuda"
-        else:
-            detected_bank = "GTBank"
+    def keys(role: str) -> tuple[str, ...]:
+        return ((mapping[role],) if role in mapping else ()) + COLUMN_SYNONYMS[role]
 
-    date_keys = (
-        "trans. date", "trans date", "transaction date", "trans. time", "date", "posting date",
-        "value date", "value. date",
-    )
-    narr_keys = ("remarks", "narration", "description", "details", "reference")
-    debit_keys = ("debit", "money out", "withdrawal", "dr")
-    credit_keys = ("credit", "money in", "deposit", "cr")
-    amount_keys = ("amount", "transaction amount", "value")
+    if bank_hint.lower() != "auto":
+        detected_bank = bank_hint
+    else:
+        detected_bank = (
+            _bank_from_preamble(lines[:header_at]) or _bank_from_headers(set(headers_map)) or "Unknown"
+        )
 
     records: list[dict[str, Any]] = []
-    for line_no, row in enumerate(reader, start=2):  # line 1 is the header
-        raw_date = ""
-        for k in date_keys:
-            if k in headers_map and row.get(headers_map[k]):
-                raw_date = str(row[headers_map[k]])
-                break
+    for line_no, row in enumerate(reader, start=header_at + 2):  # +1 for the header, +1 for 1-based
+        def first(role: str) -> str:
+            for k in keys(role):
+                if k in headers_map and row.get(headers_map[k]):
+                    return str(row[headers_map[k]])
+            return ""
 
-        narration = ""
-        for k in narr_keys:
-            if k in headers_map and row.get(headers_map[k]):
-                narration = str(row[headers_map[k]]).strip()
-                break
+        raw_date = first("date")
+        narration = first("narration").strip()
 
         debit_val = 0.0
-        for k in debit_keys:
+        for k in keys("debit"):
             if k in headers_map and row.get(headers_map[k]):
                 debit_val = abs(parse_ngn_amount(row[headers_map[k]]))
                 if debit_val > 0:
                     break
 
         credit_val = 0.0
-        for k in credit_keys:
+        for k in keys("credit"):
             if k in headers_map and row.get(headers_map[k]):
                 credit_val = abs(parse_ngn_amount(row[headers_map[k]]))
                 if credit_val > 0:
@@ -185,16 +263,20 @@ def parse_bank_csv_report(
             tx_type = "income"
             amount_ngn = credit_val
         elif debit_val == 0.0 and credit_val == 0.0:
-            for k in amount_keys:
-                if k in headers_map and row.get(headers_map[k]):
-                    signed = parse_ngn_amount(row[headers_map[k]])
-                    tx_type_col = str(row.get(headers_map.get("trans. type", ""), "")).lower()
-                    if signed < 0 or "debit" in tx_type_col or "out" in tx_type_col or "dr" in tx_type_col:
-                        tx_type = "expense"
-                    elif signed > 0 and ("credit" in tx_type_col or "in" in tx_type_col or "cr" in tx_type_col):
-                        tx_type = "income"
-                    amount_ngn = abs(signed)
-                    break
+            raw_amount = first("amount")
+            if raw_amount:
+                signed = parse_ngn_amount(raw_amount)
+                tx_type_col = first("type").strip().lower()
+                suffix = raw_amount.strip().upper()
+                if suffix.endswith("CR") or tx_type_col in ("cr", "c", "credit", "in", "inflow"):
+                    tx_type = "income"
+                elif suffix.endswith("DR") or tx_type_col in ("dr", "d", "debit", "out", "outflow"):
+                    tx_type = "expense"
+                elif signed < 0 or "debit" in tx_type_col or "out" in tx_type_col or "dr" in tx_type_col:
+                    tx_type = "expense"
+                elif signed > 0 and ("credit" in tx_type_col or "in" in tx_type_col or "cr" in tx_type_col):
+                    tx_type = "income"
+                amount_ngn = abs(signed)
 
         if amount_ngn <= 0 or not narration:
             continue
@@ -226,6 +308,24 @@ def parse_bank_csv_report(
         )
 
     return records, skipped
+
+
+def fingerprint_rows(rows: list[dict[str, Any]]) -> list[str]:
+    """A stable id per imported row, so importing the same statement twice saves nothing new.
+
+    Two identical transactions on the same day (two ₦500 POS buys at one shop) are both real, so
+    each repeat within a file gets its own number: re-importing gives the same numbers."""
+    import hashlib
+
+    seen: dict[str, int] = {}
+    out: list[str] = []
+    for r in rows:
+        narration = " ".join(str(r.get("narration", "")).upper().split())
+        base = f"{r.get('date')}|{round(float(r.get('amount_ngn', 0)) * 100)}|{narration}|{r.get('tx_type')}"
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        out.append(hashlib.sha256(f"{base}|{n}".encode()).hexdigest()[:32])
+    return out
 
 
 def extract_receipt_fields(raw_text: str) -> dict[str, Any]:

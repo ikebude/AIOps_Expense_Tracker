@@ -27,7 +27,14 @@ from ml.account_api import router as account_router
 from ml.accounts import LEGACY_WORKSPACE_ID, AccountError
 from ml.auth import Principal, can_read, can_write, get_control_plane, reset_control_planes
 from ml.security import limiter, rate_limit_default, rate_limit_feedback
-from ml.ingestion import EARLIEST_DATE, extract_receipt_fields, parse_bank_csv_report
+from ml.ingestion import (
+    EARLIEST_DATE,
+    MAPPABLE,
+    extract_receipt_fields,
+    fingerprint_rows,
+    parse_bank_csv_report,
+)
+from ml import ocr
 
 _STATE: dict[str, Any] = {}
 _STATE_LOCK = threading.Lock()
@@ -134,8 +141,26 @@ class ReceiptParseRequest(BaseModel):
 
 
 class CsvImportRequest(BaseModel):
-    csv_text: str = Field(..., max_length=1_000_000, description="Raw CSV content from GTBank, Access, OPay, or Kuda")
-    bank_hint: str = Field(default="auto", max_length=60, description="Bank format hint or 'auto'")
+    csv_text: str = Field(..., max_length=1_000_000, description="Raw CSV export from a Nigerian bank or wallet")
+    bank_hint: str = Field(default="auto", max_length=60, description="Bank name or 'auto'")
+    mapping: dict[str, str] | None = Field(
+        default=None, description="Your file's column names for an unfamiliar layout: date, narration, debit, credit, amount, type"
+    )
+    save: bool = Field(default=False, description="Save the expense rows; rows already saved are skipped")
+
+    @field_validator("mapping")
+    @classmethod
+    def _mapping_keys(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        if v is None:
+            return v
+        bad = set(v) - set(MAPPABLE)
+        if bad or len(v) > len(MAPPABLE) or any(len(x) > 60 for x in v.values()):
+            raise ValueError(f"mapping keys must be among {', '.join(MAPPABLE)}, values up to 60 characters")
+        return v
+
+
+class ReceiptPhotoRequest(BaseModel):
+    image_base64: str = Field(..., min_length=16, max_length=ocr.MAX_BASE64_CHARS)
 
 
 class AnomalyTxItem(BaseModel):
@@ -269,7 +294,7 @@ def parse_receipt_endpoint(req: ReceiptParseRequest) -> dict[str, Any]:
 )
 def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can_write)) -> dict[str, Any]:
     try:
-        rows, skipped = parse_bank_csv_report(req.csv_text, bank_hint=req.bank_hint)
+        rows, skipped = parse_bank_csv_report(req.csv_text, bank_hint=req.bank_hint, mapping=req.mapping)
     except csv.Error as e:  # e.g. a field over the csv module's 131072-char limit
         raise HTTPException(422, f"Unreadable CSV: {e}") from None
     if len(rows) > MAX_CSV_ROWS:
@@ -277,12 +302,38 @@ def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can
     state = _get_state()
     model: ExpenseCategoriser = state["model"]
     enriched = [{**r, **pred} for r, pred in zip(rows, model.predict_many(rows))]
-    return {
+    out: dict[str, Any] = {
         "imported_count": len(enriched),
         "skipped_count": len(skipped),
         "skipped": skipped[:100],
         "transactions": enriched,
     }
+    if req.save:
+        expenses = []
+        for r, fp in zip(enriched, fingerprint_rows(enriched)):
+            if r["tx_type"] != "expense":
+                continue  # income arrives with the money features (rebuild plan, stage 5)
+            expenses.append({**r, "fingerprint": fp, "category_source": r["source"],
+                             "category_confidence": r["confidence"]})
+        saved, duplicates = store.insert_imported(who.ws, expenses)
+        out.update(saved_count=saved, duplicate_count=duplicates,
+                   income_rows_not_saved=len(enriched) - len(expenses))
+    return out
+
+
+@app.post("/v1/receipt/photo", dependencies=[Depends(rate_limit_feedback)])
+def parse_receipt_photo(req: ReceiptPhotoRequest, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    """Read a receipt photo (JPEG or PNG) with OCR, then parse it like pasted text.
+
+    Off unless the server has OCR installed and RECEIPT_OCR=1 (see requirements-ocr.txt)."""
+    text = ocr.image_to_text(req.image_base64)
+    parsed = extract_receipt_fields(text)
+    pred = _get_state()["model"].predict_one(
+        merchant=parsed["merchant"], narration=text[:500], channel=parsed["payment_channel"]
+    )
+    parsed.update(suggested_category=pred["category"], category_confidence=pred["confidence"],
+                  ocr_text=text[:2000])
+    return parsed
 
 
 @app.post("/v1/anomalies", dependencies=[Depends(rate_limit_default)])
