@@ -157,9 +157,22 @@ def change_password(
     return {"detail": "Your password is changed. You were signed out on other devices."}
 
 
+class OnOff(BaseModel):
+    on: bool
+
+
 @router.get("/v1/me")
 def me(user: User = Depends(require_user)) -> dict[str, Any]:
-    return {"user": _user_out(user), "workspaces": get_control_plane().workspaces_for(user)}
+    control = get_control_plane()
+    return {"user": {**_user_out(user), "summary_emails": control.wants_digest(user.id)},
+            "workspaces": control.workspaces_for(user)}
+
+
+@router.post("/v1/me/summary-emails")
+def summary_emails(payload: OnOff, user: User = Depends(require_user)) -> dict[str, Any]:
+    """Monthly summary and budget alert emails, on or off."""
+    get_control_plane().set_digest(user, payload.on)
+    return {"summary_emails": payload.on}
 
 
 @router.post("/v1/invites/accept", dependencies=auth_limited)

@@ -43,6 +43,7 @@ _MIGRATIONS = (
     ("expenses", "workspace_id", f"TEXT NOT NULL DEFAULT '{LEGACY_WORKSPACE_ID}'"),
     ("corrections", "workspace_id", f"TEXT NOT NULL DEFAULT '{LEGACY_WORKSPACE_ID}'"),
     ("expenses", "fingerprint", "TEXT"),
+    ("expenses", "tag", "TEXT NOT NULL DEFAULT ''"),
 )
 _INDEXES = """
 CREATE INDEX IF NOT EXISTS ix_expenses_ws_date ON expenses(workspace_id, date);
@@ -50,6 +51,21 @@ CREATE INDEX IF NOT EXISTS ix_corrections_ws ON corrections(workspace_id, applie
 CREATE TABLE IF NOT EXISTS rules (
   id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, pattern TEXT NOT NULL,
   category TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (workspace_id, pattern)
+);
+CREATE TABLE IF NOT EXISTS income (
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, date TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+  narration TEXT NOT NULL, bank TEXT NOT NULL DEFAULT '', amount_kobo INTEGER NOT NULL CHECK (amount_kobo > 0),
+  tag TEXT NOT NULL DEFAULT '', fingerprint TEXT, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_income_ws_date ON income(workspace_id, date);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_income_ws_fp ON income(workspace_id, fingerprint) WHERE fingerprint IS NOT NULL;
+CREATE TABLE IF NOT EXISTS budgets (
+  workspace_id TEXT NOT NULL, category TEXT NOT NULL, monthly_kobo INTEGER NOT NULL CHECK (monthly_kobo > 0),
+  updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, category)
+);
+CREATE TABLE IF NOT EXISTS budget_alerts (
+  workspace_id TEXT NOT NULL, month TEXT NOT NULL, category TEXT NOT NULL, level INTEGER NOT NULL,
+  created_at TEXT NOT NULL, PRIMARY KEY (workspace_id, month, category, level)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_expenses_ws_fp ON expenses(workspace_id, fingerprint)
   WHERE fingerprint IS NOT NULL;
@@ -133,6 +149,7 @@ def _row_to_expense(r: sqlite3.Row) -> dict[str, Any]:
     d.pop("created_at", None)
     d.pop("workspace_id", None)
     d.pop("fingerprint", None)
+    d.setdefault("tag", "")
     return d
 
 
@@ -151,15 +168,16 @@ def has_seed_rows(ws: str) -> bool:
 def insert_expense(
     ws: str, *, date: str, merchant: str, narration: str, channel: str, bank: str, amount_ngn: float,
     category: str, category_source: str, category_confidence: float | None, exp_id: str | None = None,
+    tag: str = "",
 ) -> dict[str, Any]:
     exp_id = exp_id or f"EXP-{uuid.uuid4().hex[:12]}"
     created = now_iso()
     with connect() as c:
         c.execute(
             "INSERT INTO expenses (id, workspace_id, date, merchant, narration, channel, bank, amount_kobo, category,"
-            " category_source, category_confidence, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " category_source, category_confidence, created_at, tag) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (exp_id, ws, date, merchant, narration, channel, bank, to_kobo(amount_ngn), category,
-             category_source, category_confidence, created),
+             category_source, category_confidence, created, tag),
         )
         row = c.execute("SELECT * FROM expenses WHERE workspace_id = ? AND id = ?", (ws, exp_id)).fetchone()
     return _row_to_expense(row)
@@ -202,14 +220,19 @@ def seed_rows(ws: str, rows: list[dict[str, Any]]) -> None:
         )
 
 
-def list_expenses(ws: str, month: str | None, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+def list_expenses(
+    ws: str, month: str | None, limit: int, offset: int, tag: str | None = None
+) -> tuple[list[dict[str, Any]], int]:
     order = "ORDER BY date DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
     with connect() as c:
+        where, args = "WHERE workspace_id = ?", [ws]
         if month:
-            where, args = "WHERE workspace_id = ? AND substr(date, 1, 7) = ?", (ws, month)
-        else:
-            where, args = "WHERE workspace_id = ?", (ws,)
-        total = c.execute(f"SELECT COUNT(*) FROM expenses {where}", args).fetchone()[0]
+            where += " AND substr(date, 1, 7) = ?"
+            args.append(month)
+        if tag:
+            where += " AND tag = ?"
+            args.append(tag)
+        total = c.execute(f"SELECT COUNT(*) FROM expenses {where}", tuple(args)).fetchone()[0]
         rows = c.execute(f"SELECT * FROM expenses {where} {order}", (*args, limit, offset)).fetchall()
     return [_row_to_expense(r) for r in rows], total
 
@@ -245,7 +268,8 @@ def delete_workspace_data(ws: str) -> int:
     with connect() as c:
         n = c.execute("DELETE FROM expenses WHERE workspace_id = ?", (ws,)).rowcount
         c.execute("DELETE FROM corrections WHERE workspace_id = ?", (ws,))
-        c.execute("DELETE FROM rules WHERE workspace_id = ?", (ws,))
+        for table in ("rules", "income", "budgets", "budget_alerts"):
+            c.execute(f"DELETE FROM {table} WHERE workspace_id = ?", (ws,))
     return n
 
 
@@ -306,3 +330,148 @@ def set_category(ws: str, exp_id: str, category: str) -> dict[str, Any] | None:
             return None
         row = c.execute("SELECT * FROM expenses WHERE workspace_id = ? AND id = ?", (ws, exp_id)).fetchone()
     return _row_to_expense(row)
+
+
+
+# ---- income -------------------------------------------------------------------
+
+def _row_to_income(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["amount_ngn"] = d.pop("amount_kobo") / 100
+    for k in ("created_at", "workspace_id", "fingerprint"):
+        d.pop(k, None)
+    return d
+
+
+def insert_income(ws: str, *, date: str, source: str, narration: str, bank: str, amount_ngn: float,
+                  tag: str = "") -> dict[str, Any]:
+    inc_id = f"INC-{uuid.uuid4().hex[:12]}"
+    with connect() as c:
+        c.execute(
+            "INSERT INTO income (id, workspace_id, date, source, narration, bank, amount_kobo, tag, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (inc_id, ws, date, source, narration, bank, to_kobo(amount_ngn), tag, now_iso()),
+        )
+        row = c.execute("SELECT * FROM income WHERE workspace_id = ? AND id = ?", (ws, inc_id)).fetchone()
+    return _row_to_income(row)
+
+
+def insert_imported_income(ws: str, rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Save imported income rows by fingerprint. Returns (saved, duplicates)."""
+    created = now_iso()
+    with connect() as c:
+        before = c.total_changes
+        c.executemany(
+            "INSERT OR IGNORE INTO income (id, workspace_id, date, source, narration, bank, amount_kobo,"
+            " fingerprint, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                (f"INC-{uuid.uuid4().hex[:12]}", ws, r["date"], r.get("merchant", ""), r["narration"],
+                 r.get("bank", ""), to_kobo(r["amount_ngn"]), r["fingerprint"], created)
+                for r in rows
+            ],
+        )
+        saved = c.total_changes - before
+    return saved, len(rows) - saved
+
+
+def list_income(ws: str, month: str | None, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+    where, args = "WHERE workspace_id = ?", [ws]
+    if month:
+        where += " AND substr(date, 1, 7) = ?"
+        args.append(month)
+    with connect() as c:
+        total = c.execute(f"SELECT COUNT(*) FROM income {where}", tuple(args)).fetchone()[0]
+        rows = c.execute(
+            f"SELECT * FROM income {where} ORDER BY date DESC, created_at DESC, id DESC LIMIT ? OFFSET ?",
+            (*args, limit, offset),
+        ).fetchall()
+    return [_row_to_income(r) for r in rows], total
+
+
+def delete_income(ws: str, inc_id: str) -> bool:
+    with connect() as c:
+        return c.execute("DELETE FROM income WHERE workspace_id = ? AND id = ?", (ws, inc_id)).rowcount > 0
+
+
+def delete_expense(ws: str, exp_id: str) -> bool:
+    with connect() as c:
+        return c.execute("DELETE FROM expenses WHERE workspace_id = ? AND id = ?", (ws, exp_id)).rowcount > 0
+
+
+def month_income_kobo(ws: str, month: str) -> int:
+    with connect() as c:
+        return c.execute(
+            "SELECT COALESCE(SUM(amount_kobo), 0) FROM income WHERE workspace_id = ? AND substr(date, 1, 7) = ?",
+            (ws, month),
+        ).fetchone()[0]
+
+
+def income_months(ws: str) -> list[str]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT DISTINCT substr(date, 1, 7) AS m FROM income WHERE workspace_id = ? ORDER BY m DESC", (ws,)
+        ).fetchall()
+    return [r["m"] for r in rows]
+
+
+# ---- budgets --------------------------------------------------------------------
+
+def set_budget(ws: str, category: str, monthly_ngn: float) -> None:
+    with connect() as c:
+        c.execute(
+            "INSERT INTO budgets (workspace_id, category, monthly_kobo, updated_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(workspace_id, category) DO UPDATE SET monthly_kobo = excluded.monthly_kobo,"
+            " updated_at = excluded.updated_at",
+            (ws, category, to_kobo(monthly_ngn), now_iso()),
+        )
+
+
+def delete_budget(ws: str, category: str) -> bool:
+    with connect() as c:
+        return c.execute("DELETE FROM budgets WHERE workspace_id = ? AND category = ?", (ws, category)).rowcount > 0
+
+
+def budgets(ws: str) -> dict[str, int]:
+    with connect() as c:
+        rows = c.execute("SELECT category, monthly_kobo FROM budgets WHERE workspace_id = ?", (ws,)).fetchall()
+    return {r["category"]: r["monthly_kobo"] for r in rows}
+
+
+def spent_by_category(ws: str, month: str) -> dict[str, int]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT category, SUM(amount_kobo) AS k FROM expenses WHERE workspace_id = ? AND substr(date, 1, 7) = ?"
+            " GROUP BY category",
+            (ws, month),
+        ).fetchall()
+    return {r["category"]: r["k"] for r in rows}
+
+
+def record_alert(ws: str, month: str, category: str, level: int) -> bool:
+    """True the first time this level is reached for this category this month."""
+    with connect() as c:
+        cur = c.execute(
+            "INSERT OR IGNORE INTO budget_alerts (workspace_id, month, category, level, created_at) VALUES (?,?,?,?,?)",
+            (ws, month, category, level, now_iso()),
+        )
+        return cur.rowcount > 0
+
+
+def tag_totals(ws: str, month: str) -> list[dict[str, Any]]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT tag, SUM(amount_kobo) AS k, COUNT(*) AS n FROM expenses WHERE workspace_id = ?"
+            " AND substr(date, 1, 7) = ? AND tag != '' GROUP BY tag ORDER BY k DESC, tag",
+            (ws, month),
+        ).fetchall()
+    return [{"tag": r["tag"], "total_ngn": r["k"] / 100, "count": r["n"]} for r in rows]
+
+
+def expenses_for_export(ws: str, month: str | None) -> list[dict[str, Any]]:
+    where, args = "WHERE workspace_id = ?", [ws]
+    if month:
+        where += " AND substr(date, 1, 7) = ?"
+        args.append(month)
+    with connect() as c:
+        rows = c.execute(f"SELECT * FROM expenses {where} ORDER BY date, id", tuple(args)).fetchall()
+    return [_row_to_expense(r) for r in rows]

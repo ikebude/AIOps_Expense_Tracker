@@ -52,10 +52,14 @@ corrections, retrained in the background each FEEDBACK_BATCH_SIZE) > shared mode
 the newest 20% of corrections (min 3). Changing an expense's category records a correction. Closing
 a workspace removes its model file and rules. The web screens for this come in stage 6.
 
-## Stage 5: money features
-- [ ] Income, budgets per category, alerts when a budget is nearly spent
-- [ ] Monthly summary by email (WhatsApp later); outbox so mail can be checked before it goes
-- [ ] Business mode: tags/projects, export to CSV and Excel (formula-safe)
+## Stage 5: money features (built 2026-12-22)
+- [x] Income, budgets per category, alerts when a budget is nearly spent
+- [x] Monthly summary by email (WhatsApp later, not built); outbox so mail can be checked before it goes
+- [x] Business mode: tags/projects, export to CSV and Excel (formula-safe)
+
+Review: income table (imports save credit rows, deduplicated like expenses); budgets per category
+with alerts recorded once per level per month; summary emails respect the user's on/off setting;
+Excel written with a stdlib writer using inline strings (checked opening in LibreOffice).
 
 ## Stage 6: product interface
 - [ ] Monochrome personal style, simple phone flow (390 px first), sign-up and onboarding screens
