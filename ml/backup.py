@@ -20,6 +20,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,11 +35,12 @@ def backup_dir() -> Path:
 
 
 def _copy_db(src: Path, dest: Path) -> None:
+    """Copy one SQLite database page by page under SQLite's own locking (safe while it is in use)."""
     if not src.exists():
         return
-    with sqlite3.connect(src) as source, sqlite3.connect(dest) as target:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(src, timeout=30)) as source, closing(sqlite3.connect(dest, timeout=30)) as target:
         source.backup(target)
-    target.close()
 
 
 def make_backup(keep: int = KEEP) -> Path:
@@ -84,13 +86,12 @@ def restore(archive: Path) -> None:
         t = Path(tmp)
         _safe_extract(archive, t)
         _check(t)
-        for name, target in (("expenses.db", s.db_path), ("control.db", s.control_db_path),
-                             ("categoriser.joblib", s.model_path)):
-            if (t / name).exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                for leftover in (Path(f"{target}-wal"), Path(f"{target}-shm")):
-                    leftover.unlink(missing_ok=True)
-                shutil.copy2(t / name, target)
+        # Databases are written back through SQLite, so its journal files stay consistent.
+        _copy_db(t / "expenses.db", s.db_path)
+        _copy_db(t / "control.db", s.control_db_path)
+        if (t / "categoriser.joblib").exists():
+            s.model_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(t / "categoriser.joblib", s.model_path)
         ws_target = s.model_path.parent / "workspaces"
         if (t / "workspaces").is_dir():
             if ws_target.exists():
@@ -105,7 +106,7 @@ def _check(folder: Path) -> dict[str, int]:
         path = folder / name
         if not path.exists():
             continue
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn:
             if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError(f"{name} in the backup is damaged")
             for table in tables:
@@ -113,7 +114,6 @@ def _check(folder: Path) -> dict[str, int]:
                     counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 except sqlite3.OperationalError:
                     counts[table] = 0
-        conn.close()
     return counts
 
 
