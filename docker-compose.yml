@@ -23,6 +23,8 @@ services:
       dockerfile: Dockerfile.web
       args:
         VITE_API_BASE: http://localhost:8000
+    environment:
+      API_ORIGIN: http://localhost:8000
     ports:
       - "8080:80"
     depends_on:

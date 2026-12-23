@@ -1,0 +1,37 @@
+{
+  "rows": 5000,
+  "results": {
+    "import 5,000-row statement": {
+      "p50_ms": 381.3327999999956,
+      "p95_ms": 381.3327999999956,
+      "runs": 1
+    },
+    "list expenses (50)": {
+      "p50_ms": 10.485457499981976,
+      "p95_ms": 11.51949800004104,
+      "runs": 30
+    },
+    "monthly summary": {
+      "p50_ms": 10.303296999978784,
+      "p95_ms": 11.189476000026843,
+      "runs": 30
+    },
+    "categorise one expense": {
+      "p50_ms": 9.098257499999818,
+      "p95_ms": 10.352178999994521,
+      "runs": 30
+    },
+    "add one expense": {
+      "p50_ms": 44.85308150000833,
+      "p95_ms": 107.61626400000068,
+      "runs": 30
+    }
+  },
+  "budget_ms": {
+    "import 5,000-row statement": 15000,
+    "list expenses (50)": 250,
+    "monthly summary": 250,
+    "categorise one expense": 100,
+    "add one expense": 300
+  }
+}

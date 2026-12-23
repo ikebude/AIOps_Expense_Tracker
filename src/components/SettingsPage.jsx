@@ -6,6 +6,8 @@ import {
   closeWorkspace,
   createApiKey,
   createWorkspace,
+  deleteAccount,
+  downloadWorkspaceData,
   listApiKeys,
   listInvites,
   listMembers,
@@ -186,6 +188,49 @@ function CloseWorkspace({ workspace, onClosed }) {
   )
 }
 
+function YourData({ workspace }) {
+  const { run, view } = useMessage()
+  return (
+    <section className="card" aria-labelledby="data-h">
+      <h2 id="data-h">Your data</h2>
+      <p className="hint">Download every expense, income line, budget, rule and correction in {workspace.name} as one file.</p>
+      <button type="button" onClick={run(() => downloadWorkspaceData(workspace.id), 'Download started')}>
+        Download all data
+      </button>
+      {view}
+    </section>
+  )
+}
+
+function DeleteAccount({ onDeleted }) {
+  const [password, setPassword] = useState('')
+  const [typed, setTyped] = useState('')
+  const { run, view } = useMessage()
+  return (
+    <section className="card danger-zone" aria-labelledby="delete-h">
+      <h2 id="delete-h">Delete your account</h2>
+      <p className="hint">
+        This deletes your sign-in and every workspace that only you use, with all its records. If you own a business
+        workspace other people use, make someone else an owner first. It can't be undone.
+      </p>
+      <form onSubmit={run(async () => { await deleteAccount(password); onDeleted() }, '')} noValidate>
+        <label className="field">
+          <span>Your password</span>
+          <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Type DELETE to confirm</span>
+          <input value={typed} onChange={(e) => setTyped(e.target.value)} />
+        </label>
+        <button type="submit" className="danger" disabled={typed !== 'DELETE' || !password}>
+          Delete my account
+        </button>
+      </form>
+      {view}
+    </section>
+  )
+}
+
 function Account({ me, onWorkspaceCreated }) {
   const [pw, setPw] = useState({ current: '', next: '' })
   const [emails, setEmails] = useState(me.summary_emails !== false)
@@ -239,12 +284,13 @@ function Account({ me, onWorkspaceCreated }) {
   )
 }
 
-export default function SettingsPage({ workspace, me, onWorkspaceCreated, onWorkspaceClosed }) {
+export default function SettingsPage({ workspace, me, onWorkspaceCreated, onWorkspaceClosed, onAccountDeleted }) {
   const isOwner = workspace.role === 'owner'
   return (
     <div className="grid">
       <div className="col">
         <Account me={me} onWorkspaceCreated={onWorkspaceCreated} />
+        <DeleteAccount onDeleted={onAccountDeleted} />
       </div>
       <div className="col">
         <section className="card">
@@ -255,6 +301,7 @@ export default function SettingsPage({ workspace, me, onWorkspaceCreated, onWork
         </section>
         {isOwner && workspace.kind === 'business' && <People workspace={workspace} me={me} />}
         {isOwner && <ApiKeys workspace={workspace} />}
+        {isOwner && <YourData workspace={workspace} />}
         {isOwner && workspace.kind === 'business' && <CloseWorkspace workspace={workspace} onClosed={onWorkspaceClosed} />}
       </div>
     </div>

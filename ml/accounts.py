@@ -471,6 +471,39 @@ class ControlPlane:
                 raise AccountError("No workspace with that id.", 404)
             self._audit(conn, "workspace.close", actor.id, workspace_id)
 
+    def check_password(self, user: User, password: str) -> bool:
+        with self._conn() as conn:
+            row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user.id,)).fetchone()
+        return bool(row) and verify_password(password or "", row["password_hash"])
+
+    def deletion_plan(self, user: User) -> tuple[list[str], list[str]]:
+        """(workspaces to delete with the account, business workspaces that block it).
+
+        A workspace goes with the account when the user is its only member. It blocks the
+        deletion when the user is its only owner but other people are in it."""
+        delete, blocked = [], []
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT m.workspace_id, w.name, "
+                "(SELECT COUNT(*) FROM memberships x WHERE x.workspace_id = m.workspace_id) AS n, "
+                "(SELECT COUNT(*) FROM memberships x WHERE x.workspace_id = m.workspace_id AND x.role = 'owner') AS owners, "
+                "m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = ?",
+                (user.id,),
+            ).fetchall()
+        for r in rows:
+            if r["n"] == 1:
+                delete.append(r["workspace_id"])
+            elif r["role"] == "owner" and r["owners"] == 1:
+                blocked.append(r["name"])
+        return delete, blocked
+
+    def delete_user(self, user: User) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM one_time_tokens WHERE user_id = ? OR created_by = ?", (user.id, user.id))
+            conn.execute("DELETE FROM outbox WHERE to_email = ? AND sent_at IS NULL", (user.email,))
+            conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
+            self._audit(conn, "user.delete", actor_user_id=user.id)
+
     def get_workspace(self, workspace_id: str) -> Optional[Workspace]:
         if not is_valid_workspace_id(workspace_id):
             return None

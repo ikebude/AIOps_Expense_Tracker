@@ -7,10 +7,12 @@ There is no function that reads across workspaces.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any, Iterator
 
 from ml.accounts import LEGACY_WORKSPACE_ID
@@ -73,11 +75,40 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_expenses_ws_fp ON expenses(workspace_id, fi
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    for table, column, decl in _MIGRATIONS:
-        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-        if column not in cols:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    # BEGIN IMMEDIATE takes the write lock first, so two connections opening a fresh database
+    # at the same moment can't both see a column missing and both try to add it.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for table, column, decl in _MIGRATIONS:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                except sqlite3.OperationalError as exc:  # another process got there first
+                    if "duplicate column" not in str(exc):
+                        raise
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     conn.executescript(_INDEXES)
+
+
+_PREPARED: set[str] = set()
+_PREPARE_LOCK = threading.Lock()
+
+
+def _prepare(conn: sqlite3.Connection, path: Path) -> None:
+    """Create and upgrade the tables once per database file per process, not on every connection."""
+    key = str(path.resolve())
+    if key in _PREPARED and path.exists():
+        return
+    with _PREPARE_LOCK:
+        if key in _PREPARED and path.exists():
+            return
+        conn.executescript(_SCHEMA)
+        _migrate(conn)
+        _PREPARED.add(key)
 
 
 def now_iso() -> str:
@@ -92,8 +123,7 @@ def connect() -> Iterator[sqlite3.Connection]:
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(_SCHEMA)
-        _migrate(conn)
+        _prepare(conn, path)
         with conn:
             yield conn
     finally:
@@ -241,6 +271,18 @@ def all_expenses(ws: str) -> list[dict[str, Any]]:
     with connect() as c:
         rows = c.execute("SELECT * FROM expenses WHERE workspace_id = ? ORDER BY date, id", (ws,)).fetchall()
     return [_row_to_expense(r) for r in rows]
+
+
+def category_fingerprint(ws: str) -> tuple:
+    """A cheap summary (count and kobo per category) that changes whenever the
+    per-category spending statistics could change. Used to cache those statistics."""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT category, COUNT(*), SUM(amount_kobo) FROM expenses WHERE workspace_id = ?"
+            " GROUP BY category ORDER BY category",
+            (ws,),
+        ).fetchall()
+    return tuple(tuple(r) for r in rows)
 
 
 def available_months(ws: str) -> list[str]:

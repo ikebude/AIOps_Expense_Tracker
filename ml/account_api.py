@@ -161,6 +161,54 @@ class OnOff(BaseModel):
     on: bool
 
 
+class DeleteAccount(BaseModel):
+    password: str = Field(..., max_length=MAX_PASSWORD_LEN)
+    confirm: str = Field(..., max_length=20, description="Type DELETE")
+
+
+@router.post("/v1/me/delete", dependencies=auth_limited)
+def delete_account(payload: DeleteAccount, user: User = Depends(require_user)) -> dict[str, Any]:
+    """Delete the account and every workspace only this person is in. Asks for the password."""
+    control = get_control_plane()
+    if payload.confirm != "DELETE":
+        raise HTTPException(422, "Type DELETE to confirm")
+    if not control.check_password(user, payload.password):
+        raise HTTPException(403, "Your password is wrong")
+    to_delete, blocked = control.deletion_plan(user)
+    if blocked:
+        raise HTTPException(409, "Make someone else an owner of these workspaces first: " + ", ".join(blocked))
+    removed = 0
+    for ws_id in to_delete:
+        removed += store.delete_workspace_data(ws_id)
+        learning.delete_workspace_model(ws_id)
+        control.delete_workspace(user, ws_id)
+    control.delete_user(user)
+    return {"detail": "Your account is deleted.", "workspaces_deleted": len(to_delete), "expenses_deleted": removed}
+
+
+@router.get("/v1/workspaces/{ws_id}/data")
+def download_workspace_data(ws_id: str, user: User = Depends(require_user)) -> Any:
+    """Everything the workspace holds, as one JSON file (owners only)."""
+    from fastapi.responses import JSONResponse
+
+    workspace, _ = member_role(user, ws_id, "owner")
+    control = get_control_plane()
+    data = {
+        "workspace": {"id": workspace.id, "name": workspace.name, "kind": workspace.kind},
+        "members": [{"email": m["email"], "role": m["role"]} for m in control.members(ws_id)],
+        "expenses": store.expenses_for_export(ws_id, None),
+        "income": store.list_income(ws_id, None, 1_000_000, 0)[0],
+        "budgets": [{"category": c, "monthly_ngn": k / 100} for c, k in store.budgets(ws_id).items()],
+        "rules": store.list_rules(ws_id),
+        "corrections": [
+            {k: c[k] for k in ("merchant", "narration", "channel", "bank", "category")}
+            for c in store.all_corrections(ws_id)
+        ],
+    }
+    control.log(user, ws_id, "workspace.data_download", None)
+    return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="{ws_id}.json"'})
+
+
 @router.get("/v1/me")
 def me(user: User = Depends(require_user)) -> dict[str, Any]:
     control = get_control_plane()

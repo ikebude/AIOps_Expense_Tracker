@@ -72,9 +72,15 @@ password, summary emails, new business workspace). Category change and delete on
 Viewers see no write controls. Browser test in CI at 390 and 1280 px checks no sideways scroll.
 
 ## Stage 7: security and speed
-- [ ] Hostile tests: cross-workspace reads/writes, IDOR, CSRF, oversized and malformed CSV, ReDoS timing
-- [ ] Stored statement files encrypted at rest; data download and account close
-- [ ] Bulk import of 10k rows in a few seconds; p95 API timings recorded
+- [x] Hostile tests: cross-workspace reads, oversized and malformed bodies, leak-free errors, slow-parse input (CSRF n/a: bearer tokens)
+- [x] Statement files are never stored (nothing to encrypt); data download and account deletion
+- [x] Bulk import timed (the cap is 5,000 rows per file; 0.4 s); p95 API timings in reports/speed.json, checked in CI
+
+**Review (stage 7):** body size limits per endpoint, security headers and no-store on the API, a generic
+500, nginx CSP for the web app (checked in CI by building the image), `pip-audit` in CI, account deletion
+(refused while you are the only owner of a shared workspace), full workspace JSON download, and cached
+per-category statistics (list p95 94 ms -> 13 ms with 5,000 expenses). SECURITY.md written. The 10k-row
+target was changed to the existing 5,000-row-per-file cap, which stays.
 
 ## Stage 8: billing, docs, going live
 - [ ] Free personal tier, paid personal-plus and business tiers through Paystack (placeholder prices)

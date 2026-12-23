@@ -141,6 +141,8 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 | `GET /v1/summary/monthly?month=YYYY-MM` | viewer | spent, income, left over, top categories, budgets, tags and the summary email's text |
 | `GET /v1/export?format=csv|xlsx&month=YYYY-MM` | viewer | download expenses; text is written so no cell can run as a formula |
 | `POST /v1/me/summary-emails` | signed in | monthly summary and budget alert emails on or off |
+| `GET /v1/workspaces/{id}/data` | owner | everything in the workspace as one JSON file |
+| `POST /v1/me/delete` | signed in | delete the account and every workspace only you use (password and `DELETE` required) |
 | `POST /v1/receipt/photo` | member | read a JPEG or PNG receipt (base64, up to 5 MB) with OCR and parse it; 503 unless the server has OCR switched on |
 | `POST /v1/categorise/feedback` | member | save a correction in this workspace (202); only the server owner's corrections retrain the shared model |
 | `POST /v1/categorise/retrain` | server owner | retrain now from queued corrections; builds a new model and swaps it in only on success |
@@ -158,6 +160,18 @@ Rate limits are in-process per client IP (`RATE_LIMIT_PER_MINUTE`, `FEEDBACK_RAT
 The per-category `ci80_*` fields in the forecast are +/-1.28 sigma of in-sample residuals, not a calibrated prediction interval.
 
 ---
+
+## Security and speed
+
+[SECURITY.md](SECURITY.md) lists what the app protects and what the person running the server must do
+(disk encryption, encrypted backups, HTTPS). In short: request bodies are size-capped, every answer carries
+security headers, errors never show internals, bank statements are never stored, and anyone can download
+or delete their data from Settings.
+
+`python -m ml.speed` times the busiest requests against a workspace holding 5,000 expenses and writes
+`reports/speed.json`; CI runs it with `--check` so a slow change fails. On a laptop (Dec 2026): a
+5,000-row statement imports in about 0.4 s, and listing expenses takes about 12 ms (it was about 35 ms
+before the per-category statistics were cached).
 
 ## Quickstart & Execution
 
@@ -200,7 +214,7 @@ AIOps_Expense_Tracker/
 ├── reports/metrics.json           # benchmark results
 ├── src/                           # React + Vite dashboard (components, lib, tests)
 ├── tests/                         # pytest: 39 tests
-├── Dockerfile.api, Dockerfile.web, docker-compose.yml, deploy/nginx.conf
+├── Dockerfile.api, Dockerfile.web, docker-compose.yml, deploy/nginx.conf.template
 ├── requirements.txt, requirements-dev.txt, .env.example
 └── LICENSE
 ```
