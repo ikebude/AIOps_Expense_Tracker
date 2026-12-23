@@ -106,6 +106,9 @@ def _prepare(conn: sqlite3.Connection, path: Path) -> None:
     with _PREPARE_LOCK:
         if key in _PREPARED and path.exists():
             return
+        # WAL is kept in the file, so it's set once here; switching to it needs the file to itself,
+        # which is why it isn't done on every connection any more.
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_SCHEMA)
         _migrate(conn)
         _PREPARED.add(key)
@@ -122,7 +125,6 @@ def connect() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(path, timeout=5)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
         _prepare(conn, path)
         with conn:
             yield conn
