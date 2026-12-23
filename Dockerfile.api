@@ -1,13 +1,17 @@
 FROM python:3.13-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install -r requirements.txt
 COPY ml/ ml/
 COPY data/ngn_expenses_labelled.csv data/ngn_expenses_labelled.csv
 RUN useradd --create-home --uid 10001 app && mkdir /data && chown app /data
 USER app
-ENV EXPENSES_DB_PATH=/data/expenses.db MODEL_PATH=/data/categoriser.joblib
+ENV EXPENSES_DB_PATH=/data/expenses.db CONTROL_DB_PATH=/data/control.db MODEL_PATH=/data/categoriser.joblib \
+    EXPENSE_BACKUP_DIR=/data/backups
 VOLUME /data
 EXPOSE 8000
-# --no-proxy-headers: never trust a client-supplied X-Forwarded-For (it would let anyone dodge the per-IP rate limit).
-CMD ["uvicorn", "ml.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
+# Forwarded headers are ignored unless EXPENSE_TRUST_PROXY=1 (see ml/serve.py).
+CMD ["python", "-m", "ml.serve"]

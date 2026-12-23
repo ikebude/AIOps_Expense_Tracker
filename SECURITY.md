@@ -56,11 +56,15 @@ for a security problem.
 
 - **Disk encryption.** The two SQLite files (`EXPENSES_DB_PATH`, `CONTROL_DB_PATH`) are not encrypted by
   the app. Put them on an encrypted disk (most cloud providers turn this on by default; check).
-- **Encrypted backups.** Back up both files together, encrypt the copies, and keep them somewhere other
-  than the server. Test a restore.
+- **Encrypted backups.** `python -m ml.backup` makes a consistent copy of both databases and the models
+  (the files are readable only by the app user). Encrypt the copies you take off the server and keep
+  them somewhere else; `python -m ml.backup drill` checks the newest one opens. See docs/GOING_LIVE.md.
 - **HTTPS only.** Put the API and the web app behind HTTPS (for example Caddy or a load balancer), and set
   `ALLOWED_ORIGINS` and `API_ORIGIN` to the real https addresses.
 - **Secrets.** Keep `.env` out of git. Use a long random `EXPENSE_API_KEY` if you use it at all, and
   SMTP credentials from your email provider.
+- **Payments.** Keep `EXPENSE_PAYSTACK_SECRET_KEY` in `deploy/.env` (mode 600). The webhook only accepts
+  events signed with it, checks the amount and currency against the payment it started, and ignores repeats.
+  People are only ever sent to a `*.paystack.com` checkout page.
 - **One server process for sign-in limits.** Sign-in throttling is kept in memory. With several API
   processes, move it to Redis first, or a person could get several times the allowed tries.
