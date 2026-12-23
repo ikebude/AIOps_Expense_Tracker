@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from ml import learning, mail, store
+from ml import billing, learning, mail, store
 from ml.accounts import MAX_NAME_LEN, MAX_PASSWORD_LEN, AccountError, User
 from ml.auth import _bearer, get_control_plane, member_role, require_admin, require_user
 from ml.config import get_settings
@@ -277,6 +278,7 @@ def list_members(ws_id: str, user: User = Depends(require_user)) -> dict[str, An
 def add_member(ws_id: str, payload: MemberAdd, user: User = Depends(require_user)) -> dict[str, Any]:
     workspace, _ = member_role(user, ws_id, "owner")
     control = get_control_plane()
+    billing.check_people(control, ws_id)
     try:
         added = control.add_member(user, ws_id, payload.email, payload.role)
         return {"status": "added", **added}
@@ -332,14 +334,70 @@ def workspace_audit(ws_id: str, user: User = Depends(require_user)) -> dict[str,
     return {"entries": get_control_plane().audit_entries(ws_id)}
 
 
+# ---- Billing ---------------------------------------------------------------------------------
+
+
+class CheckoutRequest(BaseModel):
+    plan: str = Field(..., max_length=20)
+
+
+class VerifyRequest(BaseModel):
+    reference: str = Field(..., pattern=r"^et_[0-9a-f]{24}$")
+
+
+class SetPlan(BaseModel):
+    plan: str = Field(..., max_length=20)
+    days: int = Field(..., ge=0, le=3660)
+
+
+@router.get("/v1/workspaces/{ws_id}/billing")
+def billing_status(ws_id: str, user: User = Depends(require_user)) -> dict[str, Any]:
+    _, role = member_role(user, ws_id, "viewer")
+    return billing.status(get_control_plane(), ws_id, include_payments=role == "owner")
+
+
+@router.post("/v1/workspaces/{ws_id}/billing/checkout")
+def billing_checkout(ws_id: str, payload: CheckoutRequest, user: User = Depends(require_user)) -> dict[str, Any]:
+    member_role(user, ws_id, "owner")
+    # Paystack adds ?reference=... to this address; the web app picks it up and checks the payment.
+    callback = f"{mail.public_url()}/"
+    return billing.start_checkout(get_control_plane(), user, ws_id, payload.plan, callback)
+
+
+@router.post("/v1/workspaces/{ws_id}/billing/verify")
+def billing_verify(ws_id: str, payload: VerifyRequest, user: User = Depends(require_user)) -> dict[str, Any]:
+    member_role(user, ws_id, "owner")
+    return billing.verify_payment(get_control_plane(), ws_id, payload.reference)
+
+
+@router.post("/v1/billing/paystack/webhook", include_in_schema=False)
+async def paystack_webhook(request: Request) -> dict[str, str]:
+    raw = await request.body()
+    ok = await run_in_threadpool(
+        billing.handle_webhook, get_control_plane(), raw, request.headers.get("x-paystack-signature", "")
+    )
+    if not ok:
+        raise HTTPException(401, "Bad signature")
+    return {"status": "ok"}
+
+
 # ---- Platform admin ------------------------------------------------------------------------
+
+
+@router.post("/v1/admin/workspaces/{ws_id}/plan")
+def admin_set_plan(ws_id: str, payload: SetPlan, admin: User = Depends(require_admin)) -> dict[str, Any]:
+    return billing.admin_set_plan(get_control_plane(), admin, ws_id, payload.plan, payload.days)
+
 
 
 @router.get("/v1/admin/workspaces")
 def admin_workspaces(_: User = Depends(require_admin)) -> dict[str, Any]:
-    rows = get_control_plane().admin_list_workspaces()
+    control = get_control_plane()
+    rows = control.admin_list_workspaces()
     for r in rows:
         r["expenses"] = store.count_expenses(r["id"])
+        r["plan"] = billing.subscription(control, r["id"])["plan"]
+        r["expenses_this_month"] = billing.expenses_used(control, r["id"])
     return {"workspaces": rows}
 
 

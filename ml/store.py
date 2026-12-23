@@ -235,6 +235,21 @@ def insert_imported(ws: str, rows: list[dict[str, Any]]) -> tuple[int, int]:
     return saved, len(rows) - saved
 
 
+def count_new_fingerprints(ws: str, fingerprints: list[str]) -> int:
+    """How many of these imported rows are not saved yet (used to check a plan's allowance)."""
+    if not fingerprints:
+        return 0
+    seen: set[str] = set()
+    with connect() as c:
+        for i in range(0, len(fingerprints), 500):
+            chunk = fingerprints[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            seen.update(r[0] for r in c.execute(
+                f"SELECT fingerprint FROM expenses WHERE workspace_id = ? AND fingerprint IN ({marks})", (ws, *chunk)
+            ))
+    return len(set(fingerprints) - seen)
+
+
 def seed_rows(ws: str, rows: list[dict[str, Any]]) -> None:
     """Bulk insert dataset rows as category_source='seed' (only into an empty table)."""
     created = now_iso()

@@ -187,3 +187,27 @@ export const changePassword = (current, next) =>
 export const setSummaryEmails = (on) => request('/v1/me/summary-emails', { method: 'POST', body: { on } })
 export const deleteAccount = (password) =>
   request('/v1/me/delete', { method: 'POST', body: { password, confirm: 'DELETE' } })
+
+// Billing
+export const getBilling = (ws) => request(`/v1/workspaces/${enc(ws)}/billing`)
+export const startCheckout = (ws, plan) =>
+  request(`/v1/workspaces/${enc(ws)}/billing/checkout`, { method: 'POST', body: { plan } })
+export const verifyPayment = (ws, reference) =>
+  request(`/v1/workspaces/${enc(ws)}/billing/verify`, { method: 'POST', body: { reference } })
+
+// Paystack sends people back to the app with ?reference=et_... in the address. Keep the reference
+// for the Billing page to check, and tidy the address so a reload doesn't check it twice.
+const PAY_KEY = 'et_pay_ref'
+export function takePaymentReference(loc = window.location) {
+  const ref = new URLSearchParams(loc.search).get('reference') || ''
+  if (!/^et_[0-9a-f]{24}$/.test(ref)) return false
+  store.set(PAY_KEY, ref)
+  try {
+    window.history.replaceState(null, '', `${loc.pathname}#/billing`)
+  } catch {
+    /* ignore */
+  }
+  return true
+}
+export const pendingPaymentReference = () => store.get(PAY_KEY)
+export const clearPaymentReference = () => store.set(PAY_KEY, '')

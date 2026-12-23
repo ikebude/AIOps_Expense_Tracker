@@ -6,9 +6,10 @@ import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
 import SettingsPage from './components/SettingsPage'
+import BillingPage from './components/BillingPage'
 import Nav from './components/Nav'
 import { pageFromHash } from './lib/pages'
-import { clearSession } from './lib/api'
+import { clearSession, takePaymentReference } from './lib/api'
 
 const CATS = ['Feeding & Groceries', 'Transport & Fuel']
 const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data, blob: async () => new Blob([]) })
@@ -240,5 +241,61 @@ describe('SettingsPage', () => {
     expect(screen.queryByRole('heading', { name: 'API keys' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Close this workspace' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Download all data' })).toBeNull()
+  })
+})
+
+describe('BillingPage', () => {
+  const STATUS = {
+    plan: { code: 'free', name: 'Free', price_ngn: 0, expenses_per_month: 300, people: 2 },
+    current_period_end: null,
+    lapsed: false,
+    usage: { month: '2026-12', expenses: 120, people: 1 },
+    enforced: true,
+    payments_enabled: true,
+    plans: [
+      { code: 'free', name: 'Free', price_ngn: 0, expenses_per_month: 300, people: 2 },
+      { code: 'plus', name: 'Personal Plus', price_ngn: 1500, expenses_per_month: 3000, people: 2 },
+    ],
+    payments: [],
+  }
+
+  test('shows the plan and usage, and owners can pay', async () => {
+    let asked = null
+    mockApi({
+      'GET /v1/workspaces/ws_aaaaaaaaaaaaaaaa/billing': () => json(STATUS),
+      'POST /v1/workspaces/ws_aaaaaaaaaaaaaaaa/billing/checkout': (o) => {
+        asked = body(o).plan
+        return json({ authorization_url: 'https://evil.example.com/x', reference: 'et_' + 'a'.repeat(24) })
+      },
+    })
+    render(<BillingPage isOwner />)
+    expect(await screen.findByText('120 of 300')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Pay for Personal Plus' }))
+    expect(asked).toBe('plus')
+    // Anything but Paystack's own checkout is refused.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unexpected payment address')
+  })
+
+  test('members see the plan but no pay buttons', async () => {
+    mockApi({ 'GET /v1/workspaces/ws_aaaaaaaaaaaaaaaa/billing': () => json({ ...STATUS, payments: undefined }) })
+    render(<BillingPage isOwner={false} />)
+    expect(await screen.findByText(/Only an owner/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Pay for/ })).toBeNull()
+  })
+
+  test('back from Paystack, the payment is checked once', async () => {
+    const ref = 'et_' + 'b'.repeat(24)
+    expect(takePaymentReference({ search: `?trxref=${ref}&reference=${ref}`, pathname: '/' })).toBe(true)
+    expect(takePaymentReference({ search: '?reference=../../x', pathname: '/' })).toBe(false)
+    const f = mockApi({
+      'GET /v1/workspaces/ws_aaaaaaaaaaaaaaaa/billing': () => json(STATUS),
+      'POST /v1/workspaces/ws_aaaaaaaaaaaaaaaa/billing/verify': () =>
+        json({ ...STATUS, plan: STATUS.plans[1], payments: [{ reference: ref, status: 'paid', amount_kobo: 150000, created_at: 1 }] }),
+    })
+    render(<BillingPage isOwner />)
+    expect(await screen.findByText(/Payment received/)).toBeInTheDocument()
+    const verifies = f.mock.calls.filter(([, o]) => o?.method === 'POST')
+    expect(verifies).toHaveLength(1)
+    expect(sessionStorage.getItem('et_pay_ref')).toBeNull()
   })
 })

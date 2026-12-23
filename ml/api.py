@@ -26,7 +26,7 @@ from ml import store
 from ml.data import CATEGORIES, generate_ngn_expenses_dataset
 from ml.account_api import router as account_router
 from ml.accounts import LEGACY_WORKSPACE_ID, AccountError
-from ml import learning, money, xlsx
+from ml import billing, learning, money, xlsx
 from ml.exporting import rows_to_csv
 from ml.auth import Principal, can_own, can_read, can_write, get_control_plane, maybe_read, reset_control_planes
 from ml.security import limiter, rate_limit_default, rate_limit_feedback
@@ -354,7 +354,10 @@ def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can
             else:
                 expenses.append({**r, "fingerprint": fp, "category_source": r["source"],
                                  "category_confidence": r["confidence"]})
+        control = get_control_plane()
+        billing.check_room(control, who.ws, store.count_new_fingerprints(who.ws, [e["fingerprint"] for e in expenses]))
         saved, duplicates = store.insert_imported(who.ws, expenses)
+        billing.count_expenses(control, who.ws, saved)
         inc_saved, inc_dupes = store.insert_imported_income(who.ws, income)
         out.update(saved_count=saved, duplicate_count=duplicates,
                    income_saved_count=inc_saved, income_duplicate_count=inc_dupes)
@@ -521,11 +524,13 @@ def create_expense(req: ExpenseCreate, who: Principal = Depends(can_write)) -> d
         pred = _predict(who, [{"merchant": req.merchant, "narration": req.narration, "channel": req.channel,
                                "bank": req.bank or "GTBank"}])[0]
         category, source, conf = pred["category"], pred["source"], pred["confidence"]
+    billing.check_room(get_control_plane(), who.ws, 1)
     row = store.insert_expense(
         who.ws, date=req.date.isoformat(), merchant=req.merchant, narration=req.narration, channel=req.channel,
         bank=req.bank, amount_ngn=req.amount_ngn, category=category, category_source=source,
         category_confidence=conf, tag=req.tag,
     )
+    billing.count_expenses(get_control_plane(), who.ws, 1)
     row["budget_alert"] = money.check_budget(who.ws, category, req.date.isoformat()[:7])
     scored = detect_spending_anomalies(
         pd.DataFrame([row]), z_threshold=2.5, reference_stats=_category_stats(who.ws)

@@ -14,6 +14,7 @@ import {
   downloadExport,
   setSession,
   setWorkspaceId,
+  takePaymentReference,
 } from './lib/api'
 import AuthScreen from './components/AuthScreen'
 import Nav from './components/Nav'
@@ -23,6 +24,7 @@ import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
 import SettingsPage from './components/SettingsPage'
+import BillingPage from './components/BillingPage'
 import SummaryCards from './components/SummaryCards'
 import ExpenseForm from './components/ExpenseForm'
 import ReceiptParser from './components/ReceiptParser'
@@ -236,7 +238,7 @@ export default function App() {
   const [user, setUser] = useState(null)
   const [workspaces, setWorkspaces] = useState([])
   const [wsId, setWsId] = useState('')
-  const [page, setPage] = useState(() => pageFromHash(window.location.hash))
+  const [page, setPage] = useState(() => (takePaymentReference() ? 'billing' : pageFromHash(window.location.hash)))
   const [categories, setCategories] = useState([])
 
   useEffect(() => {
@@ -334,6 +336,8 @@ export default function App() {
         return <IncomePage canWrite={canWrite} />
       case 'rules':
         return <RulesPage categories={categories} canWrite={canWrite} isOwner={current?.role === 'owner'} />
+      case 'billing':
+        return <BillingPage key={wsId} isOwner={current?.role === 'owner'} />
       case 'settings':
         return (
           <SettingsPage

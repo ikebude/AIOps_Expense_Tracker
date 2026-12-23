@@ -1,0 +1,354 @@
+"""Plans, monthly usage and payments through Paystack.
+
+A plan sets how many expenses a workspace can add each month (typed, photographed or imported)
+and how many people it can have. Income rows, budgets and rules are never counted.
+
+Prices are placeholders: set them with EXPENSE_PRICE_<PLAN>_NGN before taking money.
+Limits are always counted and shown, but only enforced when EXPENSE_BILLING_ENFORCE=1, so a
+server can run without billing until its owner is ready to charge. The legacy workspace (the
+single-user EXPENSE_API_KEY setup) is never limited.
+
+A payment is a one-off Paystack charge that adds 30 days to the plan (paying early adds to the days
+left). Paystack tells the server a payment went through by calling the webhook, signed with the
+secret key; the billing page can also ask Paystack directly. No card details reach this server:
+people pay on Paystack's own checkout page.
+
+Settings:
+  EXPENSE_PAYSTACK_SECRET_KEY   sk_test_... or sk_live_... (keep it in the server's secrets)
+  EXPENSE_BILLING_ENFORCE       1 to enforce plan limits (default 0)
+  EXPENSE_PRICE_PLUS_NGN, EXPENSE_PRICE_BUSINESS_NGN   monthly prices in naira
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from ml.accounts import LEGACY_WORKSPACE_ID, AccountError, ControlPlane, User
+
+PAYSTACK_API = "https://api.paystack.co"
+PERIOD_SECONDS = 30 * 24 * 3600
+GRACE_SECONDS = 3 * 24 * 3600
+
+
+@dataclass(frozen=True)
+class Plan:
+    code: str
+    name: str
+    price_ngn: int
+    expenses_per_month: int
+    people: int
+    for_kind: str  # "personal", "business" or "any"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "code": self.code, "name": self.name, "price_ngn": self.price_ngn,
+            "expenses_per_month": self.expenses_per_month, "people": self.people, "for": self.for_kind,
+        }
+
+
+def _price(code: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(f"EXPENSE_PRICE_{code.upper()}_NGN", str(default))))
+    except ValueError:
+        return default
+
+
+def plans() -> Dict[str, Plan]:
+    # Placeholder prices; the owner sets real ones.
+    return {
+        "free": Plan("free", "Free", 0, 300, 2, "any"),
+        "plus": Plan("plus", "Personal Plus", _price("plus", 1500), 3000, 2, "personal"),
+        "business": Plan("business", "Business", _price("business", 7500), 20000, 15, "business"),
+    }
+
+
+def enforcing() -> bool:
+    return os.getenv("EXPENSE_BILLING_ENFORCE", "0").strip() == "1"
+
+
+def payments_enabled() -> bool:
+    return os.getenv("EXPENSE_PAYSTACK_SECRET_KEY", "").startswith(("sk_test_", "sk_live_"))
+
+
+def _month(now: Optional[float] = None) -> str:
+    return datetime.fromtimestamp(now or time.time(), tz=timezone.utc).strftime("%Y-%m")
+
+
+class PlanLimit(AccountError):
+    """402 Payment Required: the workspace's plan doesn't allow this."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, 402)
+
+
+# ---- Reading the plan ------------------------------------------------------------------
+
+
+def subscription(control: ControlPlane, workspace_id: str) -> Dict[str, Any]:
+    with control._conn() as conn:
+        row = conn.execute(
+            "SELECT plan, current_period_end, source FROM subscriptions WHERE workspace_id = ?", (workspace_id,)
+        ).fetchone()
+    if row is None or row["plan"] not in plans():
+        return {"plan": "free", "paid_plan": None, "current_period_end": None, "source": None, "lapsed": False}
+    end = row["current_period_end"]
+    lapsed = row["plan"] != "free" and end is not None and end + GRACE_SECONDS < time.time()
+    return {
+        "plan": "free" if lapsed else row["plan"],
+        "paid_plan": row["plan"],
+        "current_period_end": end,
+        "source": row["source"],
+        "lapsed": lapsed,
+    }
+
+
+def plan_for(control: ControlPlane, workspace_id: str) -> Plan:
+    return plans()[subscription(control, workspace_id)["plan"]]
+
+
+def expenses_used(control: ControlPlane, workspace_id: str, month: Optional[str] = None) -> int:
+    with control._conn() as conn:
+        row = conn.execute(
+            "SELECT expenses_added FROM usage WHERE workspace_id = ? AND month = ?", (workspace_id, month or _month())
+        ).fetchone()
+    return int(row["expenses_added"]) if row else 0
+
+
+# ---- Counting and limits ---------------------------------------------------------------
+
+
+def check_room(control: ControlPlane, workspace_id: str, n: int) -> None:
+    """Refuse adding ``n`` expenses when the plan's monthly allowance would be passed."""
+    if not enforcing() or workspace_id == LEGACY_WORKSPACE_ID or n <= 0:
+        return
+    plan = plan_for(control, workspace_id)
+    used = expenses_used(control, workspace_id)
+    if used + n > plan.expenses_per_month:
+        left = max(0, plan.expenses_per_month - used)
+        raise PlanLimit(
+            f"The {plan.name} plan allows {plan.expenses_per_month:,} expenses a month and {left:,} are left. "
+            "An owner can upgrade on the Billing page."
+        )
+
+
+def count_expenses(control: ControlPlane, workspace_id: str, n: int) -> None:
+    if n <= 0 or workspace_id == LEGACY_WORKSPACE_ID:
+        return
+    with control._conn() as conn:
+        conn.execute(
+            "INSERT INTO usage (workspace_id, month, expenses_added) VALUES (?, ?, ?) "
+            "ON CONFLICT(workspace_id, month) DO UPDATE SET expenses_added = expenses_added + excluded.expenses_added",
+            (workspace_id, _month(), n),
+        )
+
+
+def check_people(control: ControlPlane, workspace_id: str) -> None:
+    if not enforcing():
+        return
+    plan = plan_for(control, workspace_id)
+    people = len(control.members(workspace_id)) + len(control.pending_invites(workspace_id))
+    if people >= plan.people:
+        raise PlanLimit(f"The {plan.name} plan allows {plan.people} people, invitations included. Upgrade to add more.")
+
+
+# ---- Changing the plan -----------------------------------------------------------------
+
+
+def _extend(conn: Any, workspace_id: str, plan: str, seconds: float, source: str) -> float:
+    row = conn.execute(
+        "SELECT plan, current_period_end FROM subscriptions WHERE workspace_id = ?", (workspace_id,)
+    ).fetchone()
+    now = time.time()
+    start = now  # days already paid on the same plan carry over; a change of plan starts today
+    if row and row["plan"] == plan and row["current_period_end"] and row["current_period_end"] > now:
+        start = row["current_period_end"]
+    end = start + seconds
+    conn.execute(
+        "INSERT INTO subscriptions (workspace_id, plan, current_period_end, source, updated_at) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(workspace_id) DO UPDATE SET plan = excluded.plan, current_period_end = excluded.current_period_end, "
+        "source = excluded.source, updated_at = excluded.updated_at",
+        (workspace_id, plan, end, source, now),
+    )
+    return end
+
+
+def admin_set_plan(control: ControlPlane, admin: User, workspace_id: str, plan: str, days: int) -> Dict[str, Any]:
+    """For pilots, bank transfers and refunds: give a plan by hand. Recorded in the audit log."""
+    if plan not in plans():
+        raise AccountError(f"Plan must be one of: {', '.join(plans())}.", 422)
+    if not 0 <= days <= 3660:
+        raise AccountError("Days must be 0 to 3660.", 422)
+    if control.get_workspace(workspace_id) is None:
+        raise AccountError("No workspace with that id.", 404)
+    with control._conn() as conn:
+        if plan == "free" or days == 0:
+            conn.execute("DELETE FROM subscriptions WHERE workspace_id = ?", (workspace_id,))
+        else:
+            conn.execute("DELETE FROM subscriptions WHERE workspace_id = ? AND plan != ?", (workspace_id, plan))
+            _extend(conn, workspace_id, plan, days * 86400, "admin")
+        control._audit(conn, "billing.admin_set_plan", admin.id, workspace_id, f"{plan} for {days} days")
+    return subscription(control, workspace_id)
+
+
+# ---- Paystack ----------------------------------------------------------------------------
+
+
+def _paystack(method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    secret = os.environ["EXPENSE_PAYSTACK_SECRET_KEY"]
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{PAYSTACK_API}{path}", data=data, method=method)
+    req.add_header("Authorization", f"Bearer {secret}")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310 (fixed https host)
+            payload = json.loads(resp.read() or b"{}")
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        raise AccountError("Paystack can't be reached right now. Try again in a minute.", 502) from exc
+    if not payload.get("status"):
+        raise AccountError("Paystack refused the request. Check the server's Paystack settings.", 502)
+    return payload.get("data") or {}
+
+
+def start_checkout(control: ControlPlane, user: User, workspace_id: str, plan_code: str, callback_url: str) -> Dict[str, Any]:
+    if not payments_enabled():
+        raise AccountError("Payments aren't set up on this server yet.", 503)
+    catalogue = plans()
+    if plan_code not in catalogue or catalogue[plan_code].price_ngn <= 0:
+        raise AccountError("Choose a paid plan.", 422)
+    plan = catalogue[plan_code]
+    workspace = control.get_workspace(workspace_id)
+    if workspace is None:
+        raise AccountError("No workspace with that id.", 404)
+    if plan.for_kind not in ("any", workspace.kind):
+        raise AccountError(f"The {plan.name} plan is for {plan.for_kind} workspaces.", 422)
+    if not user.email_verified:
+        raise AccountError("Confirm your email before paying, so receipts reach you.", 403)
+    reference = "et_" + secrets.token_hex(12)
+    amount_kobo = plan.price_ngn * 100
+    with control._conn() as conn:
+        conn.execute(
+            "INSERT INTO payments (reference, workspace_id, plan, amount_kobo, status, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+            (reference, workspace_id, plan_code, amount_kobo, user.id, time.time()),
+        )
+        control._audit(conn, "billing.checkout", user.id, workspace_id, f"{plan_code} {reference}")
+    data = _paystack("POST", "/transaction/initialize", {
+        "email": user.email, "amount": amount_kobo, "currency": "NGN", "reference": reference,
+        "callback_url": callback_url, "metadata": {"workspace_id": workspace_id, "plan": plan_code},
+    })
+    url = str(data.get("authorization_url", ""))
+    parsed = urllib.parse.urlparse(url)
+    # Only ever send people to Paystack's own checkout.
+    if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".paystack.com"):
+        raise AccountError("Paystack returned an unexpected checkout address.", 502)
+    return {"authorization_url": url, "reference": reference}
+
+
+def _apply_payment(control: ControlPlane, reference: str, amount: int, currency: str, status: str) -> bool:
+    """Mark a payment paid and extend the plan. Safe to call more than once for the same payment."""
+    with control._conn() as conn:
+        row = conn.execute("SELECT * FROM payments WHERE reference = ?", (reference,)).fetchone()
+        if row is None:
+            return False
+        if row["status"] == "paid":
+            return True
+        if status != "success" or currency != "NGN" or int(amount) != int(row["amount_kobo"]):
+            conn.execute(
+                "UPDATE payments SET status = 'failed', detail = ? WHERE reference = ?",
+                (f"status {status}, {currency} {amount}", reference),
+            )
+            return False
+        conn.execute("UPDATE payments SET status = 'paid', paid_at = ? WHERE reference = ?", (time.time(), reference))
+        end = _extend(conn, row["workspace_id"], row["plan"], PERIOD_SECONDS, "paystack")
+        control._audit(
+            conn, "billing.paid", row["created_by"], row["workspace_id"],
+            f"{row['plan']} {reference} until {datetime.fromtimestamp(end, tz=timezone.utc):%Y-%m-%d}",
+        )
+    return True
+
+
+def verify_signature(raw_body: bytes, signature: str) -> bool:
+    secret = os.getenv("EXPENSE_PAYSTACK_SECRET_KEY", "")
+    if not secret or not signature:
+        return False
+    expected = hmac.new(secret.encode(), raw_body, hashlib.sha512).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+def handle_webhook(control: ControlPlane, raw_body: bytes, signature: str) -> bool:
+    """Returns False when the signature is wrong. Unknown events are accepted and ignored."""
+    if not verify_signature(raw_body, signature):
+        return False
+    try:
+        event = json.loads(raw_body)
+    except ValueError:
+        return True
+    if isinstance(event, dict) and event.get("event") == "charge.success":
+        data = event.get("data") or {}
+        try:
+            amount = int(data.get("amount") or 0)
+        except (TypeError, ValueError):
+            return True
+        _apply_payment(control, str(data.get("reference", "")), amount,
+                       str(data.get("currency", "")), str(data.get("status", "")))
+    return True
+
+
+def verify_payment(control: ControlPlane, workspace_id: str, reference: str) -> Dict[str, Any]:
+    """Ask Paystack directly, for when the webhook is slow. Only this workspace's payments."""
+    if not payments_enabled():
+        raise AccountError("Payments aren't set up on this server yet.", 503)
+    with control._conn() as conn:
+        row = conn.execute(
+            "SELECT status FROM payments WHERE reference = ? AND workspace_id = ?", (reference, workspace_id)
+        ).fetchone()
+    if row is None:
+        raise AccountError("No payment with that reference for this workspace.", 404)
+    if row["status"] != "paid":
+        data = _paystack("GET", f"/transaction/verify/{urllib.parse.quote(reference, safe='')}")
+        _apply_payment(control, reference, int(data.get("amount") or 0),
+                       str(data.get("currency", "")), str(data.get("status", "")))
+    return status(control, workspace_id, include_payments=True)
+
+
+# ---- What the billing page shows -------------------------------------------------------
+
+
+def status(control: ControlPlane, workspace_id: str, include_payments: bool = False) -> Dict[str, Any]:
+    sub = subscription(control, workspace_id)
+    plan = plans()[sub["plan"]]
+    workspace = control.get_workspace(workspace_id)
+    kind = workspace.kind if workspace else "personal"
+    out: Dict[str, Any] = {
+        "plan": plan.to_dict(),
+        "current_period_end": sub["current_period_end"],
+        "lapsed": sub["lapsed"],
+        "usage": {
+            "month": _month(),
+            "expenses": expenses_used(control, workspace_id),
+            "people": len(control.members(workspace_id)) + len(control.pending_invites(workspace_id)),
+        },
+        "enforced": enforcing(),
+        "payments_enabled": payments_enabled(),
+        "plans": [p.to_dict() for p in plans().values() if p.for_kind in ("any", kind)],
+    }
+    if include_payments:
+        with control._conn() as conn:
+            rows = conn.execute(
+                "SELECT reference, plan, amount_kobo, status, created_at, paid_at FROM payments "
+                "WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50",
+                (workspace_id,),
+            ).fetchall()
+        out["payments"] = [dict(r) for r in rows]
+    return out
