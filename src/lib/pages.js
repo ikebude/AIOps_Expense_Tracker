@@ -4,6 +4,7 @@ export const PAGES = [
   { id: 'budgets', label: 'Budgets' },
   { id: 'income', label: 'Income' },
   { id: 'rules', label: 'Rules' },
+  { id: 'billing', label: 'Billing' },
   { id: 'settings', label: 'Settings' },
 ]
 

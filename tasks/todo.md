@@ -83,9 +83,18 @@ per-category statistics (list p95 94 ms -> 13 ms with 5,000 expenses). SECURITY.
 target was changed to the existing 5,000-row-per-file cap, which stays.
 
 ## Stage 8: billing, docs, going live
-- [ ] Free personal tier, paid personal-plus and business tiers through Paystack (placeholder prices)
-- [ ] User guide, privacy notice draft, GOING_LIVE.md
-- [ ] Dockerfiles hardened, Caddy, backups and restore drill
+- [x] Free personal tier, paid personal-plus and business tiers through Paystack (placeholder prices)
+- [x] User guide, privacy notice draft, GOING_LIVE.md
+- [x] Dockerfiles hardened, Caddy, backups and restore drill
+
+**Review (stage 8):** plans Free (300 expenses a month, 2 people), Personal Plus (₦1,500 placeholder,
+3,000) and Business (₦7,500 placeholder, 20,000, 15 people); only new expenses count, so re-importing a
+statement is never refused. Limits enforced only with EXPENSE_BILLING_ENFORCE=1. Paystack checkout (only
+to *.paystack.com), signed webhook (idempotent, amount and currency checked), verify on return, admin
+plan by hand, Billing page. `python -m ml.backup` (make, list, restore, drill) with a test that restores
+lost records; the API image is non-root, read-only, health-checked, and CI runs a backup and a drill
+inside it. Caddy + production compose; docs/USER_GUIDE.md, docs/PRIVACY.md (draft for a lawyer),
+docs/GOING_LIVE.md.
 
 ## Owner decisions (not blocking stages 1-7)
 - Host + domain, email provider, Paystack account, real prices

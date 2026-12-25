@@ -93,9 +93,9 @@ jobs:
         if: failure()
         run: tail -n 100 /tmp/e2e/api.log /tmp/e2e/web.log
 
-  web-image:
+  images:
     runs-on: ubuntu-latest
-    needs: [frontend]
+    needs: [python, frontend]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Build the web app image
@@ -110,3 +110,21 @@ jobs:
           grep -qi "x-content-type-options: nosniff" /tmp/h.txt
           if grep -qi "^server: nginx/" /tmp/h.txt; then echo "nginx version is showing"; exit 1; fi
           curl -fsS http://127.0.0.1:8080/some/page | grep -q '<div id="root">'
+      - name: Build the API image and run it the way production does
+        run: |
+          docker build -f Dockerfile.api -t expense-api .
+          docker run -d --name api -p 8000:8000 --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true -v expense-data:/data expense-api
+          for i in $(seq 1 90); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' api)" = "healthy" ] && break; sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' api | grep -q healthy
+          curl -fsS http://127.0.0.1:8000/health
+          [ "$(docker exec api id -u)" = "10001" ]
+      - name: Backup and restore drill inside the container
+        run: |
+          docker exec api python -m ml.backup
+          docker exec api python -m ml.backup drill
+      - name: Container logs
+        if: failure()
+        run: docker logs api || true

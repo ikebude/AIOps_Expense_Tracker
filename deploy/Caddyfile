@@ -1,0 +1,21 @@
+# Caddy gets and renews the HTTPS certificates by itself.
+# The web app at EXPENSE_DOMAIN, the API at EXPENSE_API_DOMAIN.
+{$EXPENSE_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:80
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+}
+
+{$EXPENSE_API_DOMAIN} {
+	encode zstd gzip
+	# Statements are at most about 2 MB and receipt photos about 7 MB; refuse anything bigger here.
+	request_body {
+		max_size 8MB
+	}
+	reverse_proxy api:8000
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	log {
+		output stdout
+		format console
+	}
+}

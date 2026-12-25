@@ -106,6 +106,9 @@ def _prepare(conn: sqlite3.Connection, path: Path) -> None:
     with _PREPARE_LOCK:
         if key in _PREPARED and path.exists():
             return
+        # WAL is kept in the file, so it's set once here; switching to it needs the file to itself,
+        # which is why it isn't done on every connection any more.
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_SCHEMA)
         _migrate(conn)
         _PREPARED.add(key)
@@ -122,7 +125,6 @@ def connect() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(path, timeout=5)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
         _prepare(conn, path)
         with conn:
             yield conn
@@ -233,6 +235,21 @@ def insert_imported(ws: str, rows: list[dict[str, Any]]) -> tuple[int, int]:
         )
         saved = c.total_changes - before
     return saved, len(rows) - saved
+
+
+def count_new_fingerprints(ws: str, fingerprints: list[str]) -> int:
+    """How many of these imported rows are not saved yet (used to check a plan's allowance)."""
+    if not fingerprints:
+        return 0
+    seen: set[str] = set()
+    with connect() as c:
+        for i in range(0, len(fingerprints), 500):
+            chunk = fingerprints[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            seen.update(r[0] for r in c.execute(
+                f"SELECT fingerprint FROM expenses WHERE workspace_id = ? AND fingerprint IN ({marks})", (ws, *chunk)
+            ))
+    return len(set(fingerprints) - seen)
 
 
 def seed_rows(ws: str, rows: list[dict[str, Any]]) -> None:

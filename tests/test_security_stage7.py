@@ -196,7 +196,7 @@ def test_fresh_database_survives_many_first_requests_at_once(monkeypatch, tmp_pa
     from ml import store
 
     errors = []
-    for attempt in range(5):
+    for attempt in range(20):
         monkeypatch.setenv("EXPENSES_DB_PATH", str(tmp_path / f"race{attempt}.db"))
         store._PREPARED.clear()
         start = threading.Barrier(8)
@@ -213,4 +213,4 @@ def test_fresh_database_survives_many_first_requests_at_once(monkeypatch, tmp_pa
             t.start()
         for t in threads:
             t.join()
-    assert errors == []
+    assert errors == [], [repr(e) for e in errors]

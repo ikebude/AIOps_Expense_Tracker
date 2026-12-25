@@ -143,6 +143,10 @@ Interactive docs at `/docs` once running. Request sizes are bounded (e.g. narrat
 | `POST /v1/me/summary-emails` | signed in | monthly summary and budget alert emails on or off |
 | `GET /v1/workspaces/{id}/data` | owner | everything in the workspace as one JSON file |
 | `POST /v1/me/delete` | signed in | delete the account and every workspace only you use (password and `DELETE` required) |
+| `GET /v1/workspaces/{id}/billing` | member | plan, this month's usage and plans on offer (owners also see payments) |
+| `POST /v1/workspaces/{id}/billing/checkout` | owner | start a Paystack payment for a plan |
+| `POST /v1/workspaces/{id}/billing/verify` | owner | ask Paystack whether a payment went through |
+| `POST /v1/billing/paystack/webhook` | Paystack (signed) | marks a payment paid and extends the plan |
 | `POST /v1/receipt/photo` | member | read a JPEG or PNG receipt (base64, up to 5 MB) with OCR and parse it; 503 unless the server has OCR switched on |
 | `POST /v1/categorise/feedback` | member | save a correction in this workspace (202); only the server owner's corrections retrain the shared model |
 | `POST /v1/categorise/retrain` | server owner | retrain now from queued corrections; builds a new model and swaps it in only on success |
@@ -172,6 +176,14 @@ or delete their data from Settings.
 `reports/speed.json`; CI runs it with `--check` so a slow change fails. On a laptop (Dec 2026): a
 5,000-row statement imports in about 0.4 s, and listing expenses takes about 12 ms (it was about 35 ms
 before the per-category statistics were cached).
+
+## Plans, billing and going live
+
+Free, Personal Plus and Business plans with Paystack payments (placeholder prices; limits only apply
+with `EXPENSE_BILLING_ENFORCE=1`). [docs/GOING_LIVE.md](docs/GOING_LIVE.md) puts it on one server
+with Caddy and HTTPS, scheduled backups, a restore drill and monthly summary emails.
+[docs/USER_GUIDE.md](docs/USER_GUIDE.md) is for the people using the app;
+[docs/PRIVACY.md](docs/PRIVACY.md) is a draft privacy notice to finish with a lawyer.
 
 ## Quickstart & Execution
 
@@ -214,7 +226,7 @@ AIOps_Expense_Tracker/
 ├── reports/metrics.json           # benchmark results
 ├── src/                           # React + Vite dashboard (components, lib, tests)
 ├── tests/                         # pytest: 39 tests
-├── Dockerfile.api, Dockerfile.web, docker-compose.yml, deploy/nginx.conf.template
+├── Dockerfile.api, Dockerfile.web, docker-compose.yml, deploy/ (nginx, Caddy, production compose)
 ├── requirements.txt, requirements-dev.txt, .env.example
 └── LICENSE
 ```
