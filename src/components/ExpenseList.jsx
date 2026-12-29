@@ -71,7 +71,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
       </button>
     )
   return (
-    <section className="card" aria-labelledby="list-h">
+    <section className="card expenses" aria-labelledby="list-h">
       <h2 id="list-h">Expenses</h2>
       {canWrite && <p className="hint">The app chose every category marked “auto”. Change one that is wrong and it remembers next time.</p>}
       {error && (

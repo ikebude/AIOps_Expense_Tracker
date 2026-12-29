@@ -53,6 +53,15 @@ def test_sign_up_import_budget_and_settings(page):
     page.get_by_label("Amount (₦)").fill("2500")
     page.get_by_role("button", name="Add expense").click()
     page.get_by_text("Expense added").wait_for()
+    # What was bought stays readable at every width; beside the forms it once shrank to a letter a line.
+    size = page.viewport_size
+    for width in (360, 768, 900, 1000, 1100, 1280):
+        page.set_viewport_size({"width": width, "height": 800})
+        bought = page.locator(".expenses").get_by_text("POS SPAR LEKKI").locator("visible=true")
+        bought.wait_for()
+        assert bought.bounding_box()["width"] >= 120, width
+        assert no_sideways_scroll(page), width
+    page.set_viewport_size(size)
 
     # Import a statement and save it twice: the second save adds nothing.
     page.get_by_role("link", name="Import").click()

@@ -20,7 +20,7 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
 .ok { color: var(--accent); min-height: 1.2em; margin: 8px 0 0; }
 .hint { color: var(--muted); font-size: 0.9rem; }
 .suggestion { font-size: 0.9rem; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 12px; }
 .stat-label { margin: 0; color: var(--muted); font-size: 0.8rem; }
 .stat-value { margin: 0; font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .top-cats { padding-left: 20px; margin: 0; }
@@ -32,12 +32,15 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
 .badge { background: var(--danger); color: var(--on-danger); font-size: 0.75rem; padding: 2px 8px; border-radius: 4px; }
 .anomaly { margin-top: 4px; font-size: 0.85rem; }
 table.wide { display: none; width: 100%; border-collapse: collapse; }
-@media (min-width: 768px) { .cards { display: none; } table.wide { display: table; } }
+/* The list decides by its own width, not the window's: beside the forms there may be no room for a table. */
+.expenses { container: expenses / inline-size; }
+@container expenses (min-width: 600px) { .cards { display: none; } table.wide { display: table; } }
 table.wide th, table.wide td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
 table.wide caption { text-align: left; color: var(--muted); padding-bottom: 8px; }
 .num { text-align: right !important; white-space: nowrap; }
 .num, .row-top, .top-cats strong { font-variant-numeric: tabular-nums; }
 table.wide td:first-child, .nowrap { white-space: nowrap; }
+table.wide td:nth-child(2) { min-width: 10rem; }
 table.wide button.link { white-space: nowrap; min-height: 0; }
 .chart { display: block; width: 100%; max-width: 560px; height: auto; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
