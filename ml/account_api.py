@@ -8,12 +8,17 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
+import csv
+import io
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from ml import billing, learning, mail, store
+from ml import billing, legal, learning, mail, store
 from ml.accounts import MAX_NAME_LEN, MAX_PASSWORD_LEN, AccountError, User
 from ml.auth import _bearer, get_control_plane, member_role, require_admin, require_user
 from ml.config import get_settings
@@ -334,11 +339,88 @@ def workspace_audit(ws_id: str, user: User = Depends(require_user)) -> dict[str,
     return {"entries": get_control_plane().audit_entries(ws_id)}
 
 
+def _csv_safe(value: Any) -> Any:
+    """Spreadsheets run cells that start with = + - @; a leading quote keeps them as text."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+@router.get("/v1/workspaces/{ws_id}/audit.csv")
+def workspace_audit_csv(ws_id: str, user: User = Depends(require_user)) -> Response:
+    """The activity log with where each action came from, for an owner's records."""
+    member_role(user, ws_id, "owner")
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["time_utc", "user_id", "action", "detail", "ip", "browser", "request_id"])
+    for e in get_control_plane().audit_entries(ws_id, limit=5000):
+        when = datetime.fromtimestamp(e["at"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        writer.writerow([when, e["actor_user_id"], e["action"], _csv_safe(e["detail"]), e.get("ip"),
+                         _csv_safe(e.get("user_agent")), e.get("request_id")])
+    return Response(out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="activity-{ws_id}.csv"'})
+
+
+@router.get("/v1/me/sessions")
+def my_sessions(creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> dict[str, Any]:
+    user = require_user(creds)
+    return {"sessions": get_control_plane().list_sessions(user, creds.credentials)}  # type: ignore[union-attr]
+
+
+@router.delete("/v1/me/sessions/{session_id}", status_code=204)
+def end_my_session(session_id: str, user: User = Depends(require_user)) -> None:
+    get_control_plane().end_session(user, session_id)
+
+
+@router.post("/v1/me/sessions/end-others")
+def end_my_other_sessions(creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> dict[str, Any]:
+    user = require_user(creds)
+    return {"ended": get_control_plane().end_other_sessions(user, creds.credentials)}  # type: ignore[union-attr]
+
+
+LEGAL = legal.Legal(
+    prefix="EXPENSE",
+    product="Expense Tracker",
+    what_it_does=(
+        "Expense Tracker reads bank statements, alerts and receipts, sorts spending into categories, leaves out "
+        "money moved between your own accounts and reversed debits, and shows budgets, repeating charges, bank "
+        "charges and a yearly summary for your tax return."
+    ),
+    data_kept=[
+        "Account details: email address, a one-way hash of the password, and when and where you signed in.",
+        "What you import or type: dates, amounts, narrations, merchants, banks, categories and your own rules. "
+        "Account numbers in a statement are not kept as fields.",
+        "Billing: the plan, payments and Paystack references. Card details go to Paystack and never reach us.",
+        "An activity log of important actions, with the address and browser they came from.",
+    ],
+    processors=[
+        "Paystack (Nigeria) takes payments.",
+        "Our email provider delivers sign-in, invitation, budget and reminder emails.",
+        "Our hosting provider runs the server and stores the backups.",
+    ],
+    public_url_env="EXPENSE_PUBLIC_URL",
+)
+
+
+@router.get("/legal/{page}", include_in_schema=False)
+def legal_page(page: str) -> HTMLResponse:
+    render = {"terms": LEGAL.terms, "privacy": LEGAL.privacy, "refunds": LEGAL.refunds}.get(page)
+    if render is None:
+        raise HTTPException(404, "No such page")
+    return HTMLResponse(render())
+
+
+@router.get("/.well-known/security.txt", include_in_schema=False)
+def security_txt() -> PlainTextResponse:
+    return PlainTextResponse(LEGAL.security_txt())
+
+
 # ---- Billing ---------------------------------------------------------------------------------
 
 
 class CheckoutRequest(BaseModel):
     plan: str = Field(..., max_length=20)
+    months: int = Field(1, description="1, 3 or 12; a year costs ten months")
 
 
 class VerifyRequest(BaseModel):
@@ -361,7 +443,7 @@ def billing_checkout(ws_id: str, payload: CheckoutRequest, user: User = Depends(
     member_role(user, ws_id, "owner")
     # Paystack adds ?reference=... to this address; the web app picks it up and checks the payment.
     callback = f"{mail.public_url()}/"
-    return billing.start_checkout(get_control_plane(), user, ws_id, payload.plan, callback)
+    return billing.start_checkout(get_control_plane(), user, ws_id, payload.plan, callback, payload.months)
 
 
 @router.post("/v1/workspaces/{ws_id}/billing/verify")
@@ -374,7 +456,8 @@ def billing_verify(ws_id: str, payload: VerifyRequest, user: User = Depends(requ
 async def paystack_webhook(request: Request) -> dict[str, str]:
     raw = await request.body()
     ok = await run_in_threadpool(
-        billing.handle_webhook, get_control_plane(), raw, request.headers.get("x-paystack-signature", "")
+        billing.handle_webhook, get_control_plane(), raw, request.headers.get("x-paystack-signature", ""),
+        request.headers.get("paystack-signature", ""),
     )
     if not ok:
         raise HTTPException(401, "Bad signature")

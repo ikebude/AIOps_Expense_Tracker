@@ -1,7 +1,8 @@
 import { describe, test, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import ImportPage from './components/ImportPage'
+import ImportPage, { AlertsImport, linkedText } from './components/ImportPage'
+import InsightsPage from './components/InsightsPage'
 import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
@@ -68,7 +69,7 @@ describe('ImportPage', () => {
     })
     render(<ImportPage canWrite />)
     const file = new File(['Date,Description,Debit\n2026-01-05,POS SPAR,900\n'], 'zenith.csv', { type: 'text/csv' })
-    await userEvent.upload(screen.getByLabelText('Statement file (CSV)'), file)
+    await userEvent.upload(screen.getByLabelText('Statement file (CSV or Excel)'), file)
     await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
     expect(await screen.findByText(/Found 2 rows from Zenith Bank/)).toBeInTheDocument()
     expect(screen.getByText(/lines 9/)).toBeInTheDocument()
@@ -83,7 +84,7 @@ describe('ImportPage', () => {
   test('column names are sent as a mapping', async () => {
     const f = mockApi({ 'POST /v1/csv/import': () => json({ imported_count: 0, skipped_count: 0, skipped: [], transactions: [] }) })
     render(<ImportPage canWrite />)
-    await userEvent.upload(screen.getByLabelText('Statement file (CSV)'), new File(['a,b\n1,2\n'], 'x.csv', { type: 'text/csv' }))
+    await userEvent.upload(screen.getByLabelText('Statement file (CSV or Excel)'), new File(['a,b\n1,2\n'], 'x.csv', { type: 'text/csv' }))
     await userEvent.click(screen.getByRole('button', { name: 'My bank uses different column names' }))
     await userEvent.type(screen.getByLabelText('Date column'), 'Txn Dt')
     await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
@@ -297,5 +298,53 @@ describe('BillingPage', () => {
     const verifies = f.mock.calls.filter(([, o]) => o?.method === 'POST')
     expect(verifies).toHaveLength(1)
     expect(sessionStorage.getItem('et_pay_ref')).toBeNull()
+  })
+})
+
+describe('Dec 2026 revamp', () => {
+  test('pasted alerts are read, then saved', async () => {
+    let saved = null
+    mockApi({
+      'POST /v1/alerts/import': (o) => {
+        const b = body(o)
+        if (b.save) saved = b
+        return json(b.save
+          ? { imported_count: 2, saved_count: 1, income_saved_count: 1, duplicate_count: 0, income_duplicate_count: 0,
+              moved_pairs: 1, reversed_pairs: 0, transactions: [] }
+          : { imported_count: 2, unread_count: 1, transactions: [
+              { date: '2026-12-11', narration: 'POS PUR SHOPRITE', category: 'Feeding & Groceries', tx_type: 'expense', amount_ngn: 5400 },
+              { date: '2026-12-14', narration: 'NIP TRF FROM ADA', tx_type: 'income', amount_ngn: 50000 }] })
+      },
+    })
+    render(<AlertsImport canWrite />)
+    await userEvent.type(screen.getByLabelText('Alerts'), 'Amt: NGN5,400.00 DR')
+    await userEvent.click(screen.getByRole('button', { name: 'Read alerts' }))
+    expect(await screen.findByText(/Read 2 alerts/)).toHaveTextContent("1 pieces of text weren't alerts")
+    expect(screen.getByText('+₦50,000.00')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Save 2 alerts/ }))
+    expect(await screen.findByText(/Saved 1 expenses and 1 income rows/)).toHaveTextContent('1 moved between your own accounts')
+    expect(saved.save).toBe(true)
+  })
+
+  test('the save message says what was left out of the totals', () => {
+    expect(linkedText({ moved_pairs: 2, reversed_pairs: 1 })).toBe(
+      ' Left out of your totals: 2 moved between your own accounts and 1 reversed by the bank.')
+    expect(linkedText({})).toBe('')
+  })
+
+  test('repeating charges and the tax year', async () => {
+    mockApi({
+      'GET /v1/recurring': () => json({ yearly_total_ngn: 180000, recurring: [
+        { merchant: 'DSTV', usual_ngn: 15000, latest_ngn: 19000, months: 4, price_rise_pct: 26.7 }] }),
+      'GET /v1/tax-year': () => json({
+        year: 2026, income_ngn: 5000000, rent_paid_ngn: 3000000, bank_charges_ngn: 2000,
+        estimate: { tax_ngn: 600000, rent_relief_ngn: 500000, chargeable_ngn: 4500000 },
+        return_due: '2027-03-31', days_to_due: 92, income_by_source: [{ source: 'Salary', total_ngn: 5000000 }],
+        note: 'An estimate from the money you have here.' }),
+    })
+    render(<InsightsPage />)
+    expect(await screen.findByText('Up 26.7%')).toBeInTheDocument()
+    expect(await screen.findByText('₦600,000.00')).toBeInTheDocument()
+    expect(screen.getByText(/due on 2027-03-31, in 92 days/)).toBeInTheDocument()
   })
 })

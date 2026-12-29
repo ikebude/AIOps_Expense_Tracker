@@ -33,9 +33,38 @@ services:
     environment:
       API_ORIGIN: https://${EXPENSE_API_DOMAIN}
     expose:
-      - "80"
+      - "8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d
+      - /var/cache/nginx
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
+
+  # Emails, renewal reminders, the nightly backup (checked after it is made) and the monthly
+  # summaries, with no crontab.
+  jobs:
+    build:
+      context: ..
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    env_file: .env
+    command: ["python", "-m", "ml.jobs"]
+    depends_on: [api]
+    environment:
+      EXPENSE_PUBLIC_URL: https://${EXPENSE_DOMAIN}
+    volumes:
+      - expense-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      disable: true
 
   caddy:
     image: caddy:2

@@ -9,34 +9,31 @@ import math
 import re
 from typing import Any
 
+from ml import ngdata
 from ml.data import generate_receipt_benchmark
 
 
 def parse_ngn_amount(raw_val: str | float | int | None) -> float:
-    """Parse Nigerian currency string ('₦19,887.50', 'NGN 42,750.00', '(1,500.00)') to float."""
-    if raw_val is None:
+    """Parse Nigerian money text to a signed float: '₦19,887.50', 'NGN 42,750.00', '(1,500.00)',
+    '15k' (15,000), '1.5m' (1,500,000), '2,500.00 DR'. Text that isn't money gives 0.0.
+
+    The shared reader (ml/ngdata.py) is the same one the other products use; before it, '15k'
+    was read as ₦15 and '1.5m' as ₦1.50."""
+    if isinstance(raw_val, bool):
         return 0.0
     if isinstance(raw_val, (int, float)):
-        return round(float(raw_val), 2)
-    text = str(raw_val).strip()
-    if not text or text in ("-", "--", "N/A", "nil"):
+        return round(float(raw_val), 2) if math.isfinite(float(raw_val)) else 0.0
+    value, side = ngdata.parse_amount(raw_val)
+    if value is None or not math.isfinite(value):
         return 0.0
+    if side == "dr" and value > 0:
+        value = -value
+    return round(value, 2)
 
-    is_negative = False
-    if text.startswith("(") and text.endswith(")"):
-        is_negative = True
-        text = text[1:-1]
-    if "-" in text:
-        is_negative = True
 
-    cleaned = re.sub(r"(?i)(ngn|₦|n(?=\d)|\s|,|\+|-)", "", text)
-    match = re.search(r"\d+(?:\.\d+)?", cleaned)
-    if not match:
-        return 0.0
-    val = float(match.group(0))
-    if not math.isfinite(val):  # e.g. a 400-digit string overflows to inf
-        return 0.0
-    return round(-val if is_negative else val, 2)
+def amount_side(raw_val: object) -> str | None:
+    """"cr" or "dr" when the money text says so (2,500.00 CR), else None."""
+    return ngdata.parse_amount(raw_val)[1]
 
 
 def normalize_date_str(raw_date: str) -> str:
@@ -44,6 +41,11 @@ def normalize_date_str(raw_date: str) -> str:
     text = str(raw_date).strip()
     if not text:
         return ""  # no date: callers decide (CSV rows are skipped, never given today's date)
+    # The shared reader handles 03-DEC-26, "Dec 3, 2026", "3rd Dec 2026", "03 Dec 2026, 14:22",
+    # Excel day numbers and day-first 03/12/2026. The formats below stay as a fallback.
+    shared = ngdata.parse_date(text)
+    if shared is not None:
+        return shared.isoformat()
     # Strip trailing time if present
     date_part = text.split()[0].strip()
 
@@ -137,10 +139,12 @@ COLUMN_SYNONYMS: dict[str, tuple[str, ...]] = {
     "credit": ("credit", "money in", "deposit", "deposits", "cr", "credit amount", "credits", "paid in"),
     "amount": ("amount", "transaction amount", "value", "amount ngn"),
     "type": ("trans. type", "transaction type", "type", "dr/cr", "debit/credit", "direction"),
+    "balance": ("balance", "avail bal", "available balance", "running balance", "closing balance", "book balance",
+                "balance after"),
     "channel": ("channel",),
     "merchant": ("merchant",),
 }
-MAPPABLE = ("date", "narration", "debit", "credit", "amount", "type")
+MAPPABLE = ("date", "narration", "debit", "credit", "amount", "type", "balance")
 _HEADER_SCAN_LINES = 40
 
 
@@ -232,8 +236,23 @@ def parse_bank_csv_report(
             _bank_from_preamble(lines[:header_at]) or _bank_from_headers(set(headers_map)) or "Unknown"
         )
 
+    rows = list(reader)
+    # One signed amount column and no Type column: statements of this kind write money out as a
+    # negative number and money in as a positive one. Before Dec 2026 positives were read as
+    # spending, so money received was counted as money spent. Decide per file: if any amount in
+    # the file is negative (or says DR), the positive ones are money in.
+    amount_cols = [headers_map[k] for k in keys("amount") if k in headers_map]
+    has_type = any(k in headers_map for k in keys("type"))
+    signed_file = bool(amount_cols) and not has_type and any(
+        parse_ngn_amount(r.get(c)) < 0 for r in rows for c in amount_cols if r.get(c))
+    balance_cols = [headers_map[k] for k in keys("balance") if k in headers_map]
+    # Dates are read with one order for the whole column (03/04/2026 is 3 April unless another
+    # row can only be month-first, like 12/29/2026).
+    date_cols = [headers_map[k] for k in keys("date") if k in headers_map]
+    order = ngdata.date_order([r.get(date_cols[0]) for r in rows])[0] if date_cols else "dmy"
+
     records: list[dict[str, Any]] = []
-    for line_no, row in enumerate(reader, start=header_at + 2):  # +1 for the header, +1 for 1-based
+    for line_no, row in enumerate(rows, start=header_at + 2):  # +1 for the header, +1 for 1-based
         def first(role: str) -> str:
             for k in keys(role):
                 if k in headers_map and row.get(headers_map[k]):
@@ -276,12 +295,15 @@ def parse_bank_csv_report(
                     tx_type = "expense"
                 elif signed > 0 and ("credit" in tx_type_col or "in" in tx_type_col or "cr" in tx_type_col):
                     tx_type = "income"
+                elif signed > 0 and signed_file:
+                    tx_type = "income"
                 amount_ngn = abs(signed)
 
         if amount_ngn <= 0 or not narration:
             continue
 
-        iso_date = normalize_date_str(raw_date)
+        shared_date = ngdata.parse_date(raw_date, order) if raw_date else None
+        iso_date = shared_date.isoformat() if shared_date else normalize_date_str(raw_date)
         if not iso_date:
             skipped.append({"line": line_no, "reason": "no date"})
             continue
@@ -295,6 +317,14 @@ def parse_bank_csv_report(
         if "merchant" in headers_map and row.get(headers_map["merchant"]):
             merchant = str(row[headers_map["merchant"]]).strip().upper()
 
+        balance = None
+        for c in balance_cols:
+            if row.get(c):
+                value, _ = ngdata.parse_amount(row[c])
+                if value is not None:
+                    balance = round(value, 2)
+                    break
+
         records.append(
             {
                 "date": iso_date,
@@ -304,10 +334,45 @@ def parse_bank_csv_report(
                 "narration": narration,
                 "amount_ngn": round(amount_ngn, 2),
                 "tx_type": tx_type,
+                "balance": balance,
             }
         )
 
+    check_with_balance(records)
     return records, skipped
+
+
+def check_with_balance(records: list[dict[str, Any]]) -> None:
+    """Use the running balance, where the statement has one, to confirm each row's direction.
+
+    Between two rows in file order the balance moves by the amount: up for money in, down for
+    money out. Statements are newest-first or oldest-first, so the direction is tried both ways
+    and the one that fits more rows is used. A row the balance contradicts is turned round and
+    marked ``corrected_by_balance``, because a balance is what the bank says."""
+    idx = [i for i, r in enumerate(records) if r.get("balance") is not None]
+    if len(idx) < 3:
+        return
+
+    def fits(newest_first: bool) -> list[tuple[int, bool]]:
+        out = []
+        for a, b in zip(idx, idx[1:]):
+            earlier, later = (b, a) if newest_first else (a, b)
+            delta = records[later]["balance"] - records[earlier]["balance"]
+            r = records[later]
+            if abs(abs(delta) - r["amount_ngn"]) > 0.01:
+                continue  # rows between, fees, or a balance after several rows: can't tell
+            out.append((later, (delta > 0) == (r["tx_type"] == "income")))
+        return out
+
+    old_first, new_first = fits(False), fits(True)
+    checks = max(old_first, new_first, key=lambda c: sum(ok for _, ok in c))
+    if not checks or sum(ok for _, ok in checks) < len(checks) / 2:
+        return  # the balance doesn't line up with the rows at all; leave the file as read
+    for i, ok in checks:
+        if not ok:
+            r = records[i]
+            r["tx_type"] = "income" if r["tx_type"] == "expense" else "expense"
+            r["corrected_by_balance"] = True
 
 
 def fingerprint_rows(rows: list[dict[str, Any]]) -> list[str]:
