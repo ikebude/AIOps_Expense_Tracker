@@ -34,11 +34,6 @@ services:
       API_ORIGIN: https://${EXPENSE_API_DOMAIN}
     expose:
       - "8080"
-    read_only: true
-    tmpfs:
-      - /tmp
-      - /etc/nginx/conf.d
-      - /var/cache/nginx
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
