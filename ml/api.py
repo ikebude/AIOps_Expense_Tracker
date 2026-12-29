@@ -6,6 +6,7 @@ import csv
 from collections import OrderedDict
 import datetime as dt
 import logging
+import os
 import threading
 from contextlib import asynccontextmanager
 import time
@@ -23,10 +24,10 @@ from ml.analytics import detect_spending_anomalies, forecast_category_spend
 from ml.categoriser import ExpenseCategoriser
 from ml.config import check_settings, get_settings
 from ml import store
-from ml.data import CATEGORIES, generate_ngn_expenses_dataset
+from ml.data import ALL_CATEGORIES, CATEGORIES, generate_ngn_expenses_dataset
 from ml.account_api import router as account_router
 from ml.accounts import LEGACY_WORKSPACE_ID, AccountError
-from ml import billing, learning, money, xlsx
+from ml import alerts, billing, learning, money, recurring, reqctx, tax, xlsx
 from ml.exporting import rows_to_csv
 from ml.auth import Principal, can_own, can_read, can_write, get_control_plane, maybe_read, reset_control_planes
 from ml.security import limiter, rate_limit_default, rate_limit_feedback
@@ -92,11 +93,17 @@ async def lifespan(_: FastAPI):
     yield
 
 
+_PRODUCTION = os.getenv("EXPENSE_ENV", "").lower() == "production"
+
 app = FastAPI(
     title="AIOps Expense Tracker API",
     description="NGN-first expense auto-categorisation, receipt-text parsing, bank CSV ingestion, MAD anomaly detection, and 3-month spend forecasting.",
     version="1.0.0",
     lifespan=lifespan,
+    # The developer pages show every route; a live server keeps them to itself (EXPENSE_ENV=production).
+    docs_url=None if _PRODUCTION else "/docs",
+    redoc_url=None if _PRODUCTION else "/redoc",
+    openapi_url=None if _PRODUCTION else "/openapi.json",
 )
 
 from ml.bodylimit import BodySizeLimit  # noqa: E402
@@ -111,12 +118,22 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    request_id = reqctx.new_request_id(request.headers.get("x-request-id"))
+    token = reqctx.set_meta(request_id, request.client.host if request.client else None,
+                            request.headers.get("user-agent"))
+    try:
+        response = await call_next(request)
+    finally:
+        reqctx.reset(token)
     h = response.headers
+    # Quote this id when something goes wrong; the server's logs and the activity log carry it too.
+    h["X-Request-Id"] = request_id
     h.setdefault("X-Content-Type-Options", "nosniff")
     h.setdefault("X-Frame-Options", "DENY")
     h.setdefault("Referrer-Policy", "no-referrer")
-    if request.url.path not in ("/docs", "/redoc"):  # the API pages load their own scripts
+    if request.url.path.startswith("/legal/"):
+        h.setdefault("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+    elif request.url.path not in ("/docs", "/redoc"):  # the API pages load their own scripts
         h.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
     h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     # Money data must not sit in shared caches or the browser's back/forward cache.
@@ -130,6 +147,7 @@ app.add_middleware(
     allow_origins=get_settings().allowed_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "X-API-Key", "Authorization", "X-Workspace-Id"],
+    expose_headers=["X-Request-Id", "Content-Disposition"],
     allow_credentials=False,
 )
 
@@ -149,7 +167,7 @@ async def account_error_handler(_: Request, exc: AccountError) -> JSONResponse:
 
 app.include_router(account_router)
 
-Category = Literal[tuple(CATEGORIES)]  # type: ignore[valid-type]
+Category = Literal[tuple(ALL_CATEGORIES)]  # type: ignore[valid-type]
 
 
 class CategoriseItemRequest(BaseModel):
@@ -171,7 +189,9 @@ class ReceiptParseRequest(BaseModel):
 
 
 class CsvImportRequest(BaseModel):
-    csv_text: str = Field(..., max_length=1_000_000, description="Raw CSV export from a Nigerian bank or wallet")
+    csv_text: str = Field("", max_length=1_000_000, description="Raw CSV export from a Nigerian bank or wallet")
+    xlsx_base64: str = Field("", max_length=1_400_000,
+                             description="An Excel (.xlsx) statement, base64-encoded, instead of csv_text")
     bank_hint: str = Field(default="auto", max_length=60, description="Bank name or 'auto'")
     mapping: dict[str, str] | None = Field(
         default=None, description="Your file's column names for an unfamiliar layout: date, narration, debit, credit, amount, type"
@@ -333,20 +353,64 @@ def parse_receipt_endpoint(req: ReceiptParseRequest, who: Principal | None = Dep
     dependencies=[Depends(rate_limit_default)],
 )
 def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    text = req.csv_text
+    if req.xlsx_base64:
+        text = _xlsx_to_csv(req.xlsx_base64)
+    if not text.strip():
+        raise HTTPException(422, "Send the statement as csv_text or xlsx_base64")
     try:
-        rows, skipped = parse_bank_csv_report(req.csv_text, bank_hint=req.bank_hint, mapping=req.mapping)
+        rows, skipped = parse_bank_csv_report(text, bank_hint=req.bank_hint, mapping=req.mapping)
     except csv.Error as e:  # e.g. a field over the csv module's 131072-char limit
         raise HTTPException(422, f"Unreadable CSV: {e}") from None
     if len(rows) > MAX_CSV_ROWS:
         raise HTTPException(422, f"CSV has {len(rows)} rows; the limit is {MAX_CSV_ROWS} per request")
-    enriched = [{**r, **pred} for r, pred in zip(rows, _predict(who, rows))]
     out: dict[str, Any] = {
-        "imported_count": len(enriched),
         "skipped_count": len(skipped),
         "skipped": skipped[:100],
-        "transactions": enriched,
+        "corrected_by_balance_count": sum(1 for r in rows if r.get("corrected_by_balance")),
     }
-    if req.save:
+    return {**out, **_import_rows(who, rows, req.save)}
+
+
+def _xlsx_to_csv(b64: str) -> str:
+    """An Excel statement as CSV text, so it goes through the same reader."""
+    import base64
+    import binascii
+    import io as _io
+
+    from ml.xlsx_read import XlsxError, read_rows
+
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "The Excel file didn't arrive whole; try again") from None
+    try:
+        rows = read_rows(raw, max_rows=MAX_CSV_ROWS + 60)
+    except XlsxError as e:
+        raise HTTPException(422, f"Unreadable Excel file: {e}") from None
+    buf = _io.StringIO()
+    csv.writer(buf).writerows(rows)
+    return buf.getvalue()
+
+
+class AlertsImportRequest(BaseModel):
+    text: str = Field(..., max_length=500_000, description="Bank alert texts (SMS or email), pasted as they are")
+    bank_hint: str = Field(default="auto", max_length=60, description="Bank name or 'auto'")
+    save: bool = Field(default=False, description="Save the transactions; ones already saved are skipped")
+
+
+@app.post("/v1/alerts/import", dependencies=[Depends(rate_limit_default)])
+def import_alerts_endpoint(req: AlertsImportRequest, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    """Read pasted GTBank, Access, Zenith, UBA (and similar) alerts. Pasting the same alert twice
+    saves it once."""
+    rows, unread = alerts.parse_alerts(req.text, req.bank_hint)
+    return {"unread_count": unread, **_import_rows(who, rows, req.save)}
+
+
+def _import_rows(who: Principal, rows: list[dict[str, Any]], save: bool) -> dict[str, Any]:
+    enriched = [{**r, **pred} for r, pred in zip(rows, _predict(who, rows))]
+    out: dict[str, Any] = {"imported_count": len(enriched), "transactions": enriched}
+    if save:
         expenses, income = [], []
         for r, fp in zip(enriched, fingerprint_rows(enriched)):
             if r["tx_type"] == "income":
@@ -359,9 +423,39 @@ def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can
         saved, duplicates = store.insert_imported(who.ws, expenses)
         billing.count_expenses(control, who.ws, saved)
         inc_saved, inc_dupes = store.insert_imported_income(who.ws, income)
+        links = store.pair_links(who.ws)
         out.update(saved_count=saved, duplicate_count=duplicates,
-                   income_saved_count=inc_saved, income_duplicate_count=inc_dupes)
+                   income_saved_count=inc_saved, income_duplicate_count=inc_dupes,
+                   moved_pairs=links["moved"], reversed_pairs=links["reversed"])
     return out
+
+
+@app.get("/v1/recurring")
+def recurring_charges(who: Principal = Depends(can_read)) -> dict[str, Any]:
+    """Charges that repeat every month, price rises first."""
+    items = recurring.find(who.ws)
+    return {"recurring": items, "yearly_total_ngn": round(sum(i["yearly_ngn"] for i in items), 2)}
+
+
+@app.get("/v1/tax-year")
+def tax_year(
+    year: int | None = Query(None, ge=2020, le=2100),
+    deductions_ngn: float = Query(0, ge=0, le=1e11, description="Pension, NHF and life assurance paid in the year"),
+    who: Principal = Depends(can_read),
+) -> dict[str, Any]:
+    """The year's income, spending, bank charges and rent for the tax return, with an estimate.
+    Defaults to last year until April, then this year."""
+    today = dt.date.today()
+    year = year or (today.year - 1 if today.month <= 3 else today.year)
+    return tax.year_summary(who.ws, year, deductions_ngn, today)
+
+
+@app.post("/v1/links/{row_id}/keep", dependencies=[Depends(rate_limit_default)])
+def keep_counting(row_id: str, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    """Undo a pairing: the row (and the one it was paired with) count in totals again."""
+    if not store.keep_counting(who.ws, row_id):
+        raise HTTPException(404, "No paired row with that id")
+    return {"detail": "Both sides count in your totals again."}
 
 
 @app.post("/v1/receipt/photo", dependencies=[Depends(rate_limit_feedback)])
@@ -448,7 +542,7 @@ def get_spend_forecast(
 
 @app.get("/v1/categories")
 def list_categories() -> dict[str, Any]:
-    return {"categories": list(CATEGORIES)}
+    return {"categories": list(ALL_CATEGORIES)}
 
 
 MONTH_RE = r"^\d{4}-(0[1-9]|1[0-2])$"
@@ -570,6 +664,9 @@ def get_summary(
         "previous_month": prev if has_prev else None,
         "previous_total_ngn": prev_k / 100 if has_prev else None,
         "change_pct": round((total_k - prev_k) / prev_k * 100, 2) if prev_k else None,
+        # Left out of the totals above: money moved between your own accounts and reversed debits.
+        "left_out": store.linked_totals(who.ws, month),
+        "bank_charges": store.bank_charges(who.ws, month),
     }
 
 
@@ -715,7 +812,7 @@ def get_budgets(month: str | None = Query(None, pattern=MONTH_RE), who: Principa
 
 @app.put("/v1/budgets/{category}", dependencies=[Depends(rate_limit_default)])
 def set_budget(category: str, req: BudgetSet, who: Principal = Depends(can_write)) -> dict[str, Any]:
-    if category not in CATEGORIES:
+    if category not in ALL_CATEGORIES:
         raise HTTPException(404, "No such category")
     store.set_budget(who.ws, category, req.monthly_ngn)
     return {"category": category, "monthly_ngn": req.monthly_ngn}

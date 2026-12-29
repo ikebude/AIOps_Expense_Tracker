@@ -19,7 +19,8 @@ import {
 import AuthScreen from './components/AuthScreen'
 import Nav from './components/Nav'
 import { pageFromHash } from './lib/pages'
-import ImportPage from './components/ImportPage'
+import ImportPage, { AlertsImport } from './components/ImportPage'
+import InsightsPage from './components/InsightsPage'
 import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
@@ -329,7 +330,14 @@ export default function App() {
   const body = () => {
     switch (page) {
       case 'import':
-        return <ImportPage canWrite={canWrite} />
+        return (
+          <>
+            <ImportPage canWrite={canWrite} />
+            <AlertsImport canWrite={canWrite} />
+          </>
+        )
+      case 'insights':
+        return <InsightsPage key={wsId} />
       case 'budgets':
         return <BudgetsPage categories={categories} canWrite={canWrite} />
       case 'income':

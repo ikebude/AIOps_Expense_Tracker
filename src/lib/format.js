@@ -14,3 +14,11 @@ export function parseAmount(input) {
 // Sum in integer kobo to avoid float drift (and string concatenation).
 export const sumAmounts = (items) =>
   items.reduce((s, x) => s + Math.round(x.amount_ngn * 100), 0) / 100
+
+// What the save left out of the totals, in words.
+export function linkedText(r) {
+  const parts = []
+  if (r?.moved_pairs) parts.push(`${r.moved_pairs} moved between your own accounts`)
+  if (r?.reversed_pairs) parts.push(`${r.reversed_pairs} reversed by the bank`)
+  return parts.length ? ` Left out of your totals: ${parts.join(' and ')}.` : ''
+}

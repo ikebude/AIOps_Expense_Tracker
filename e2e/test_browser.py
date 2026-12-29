@@ -51,7 +51,7 @@ def test_sign_up_import_budget_and_settings(page):
 
     # Import a statement and save it twice: the second save adds nothing.
     page.get_by_role("link", name="Import").click()
-    page.get_by_label("Statement file (CSV)").set_input_files(str(STATEMENT))
+    page.get_by_label("Statement file (CSV or Excel)").set_input_files(str(STATEMENT))
     page.get_by_role("button", name="Preview").click()
     page.get_by_text("Found 3 rows from GTBank").wait_for()
     page.get_by_role("button", name="Save 3 rows").click()

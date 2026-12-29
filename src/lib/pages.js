@@ -3,6 +3,7 @@ export const PAGES = [
   { id: 'import', label: 'Import' },
   { id: 'budgets', label: 'Budgets' },
   { id: 'income', label: 'Income' },
+  { id: 'insights', label: 'Repeats and tax' },
   { id: 'rules', label: 'Rules' },
   { id: 'billing', label: 'Billing' },
   { id: 'settings', label: 'Settings' },

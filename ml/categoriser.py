@@ -164,6 +164,35 @@ COLD_START_KEYWORD_RULES: dict[str, tuple[str, ...]] = {
 }
 
 
+# Merchants that name one category plainly. They win over the model and the keyword rules,
+# because the model was trained only on the ten original categories and guessed badly here:
+# "COWRYWISE" (a savings app) went to Transport because "cowry" is the Lagos bus card.
+# Checked after the person's own rules and remembered merchants (ml/learning.py), which win.
+KNOWN_MERCHANTS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Savings & Investments", re.compile(
+        r"\b(piggyvest|piggybank|cowrywise|risevest|rise vest|bamboo|trove|chaka|stanbic ibtc asset|"
+        r"arm investment|arm pension|meristem|carbon save|kuda save|opay owealth|owealth|palmpay cashbox|"
+        r"cashbox|target savings|fixed deposit|treasury bill|mutual fund|investment)\b")),
+    ("Betting & Gaming", re.compile(
+        r"\b(sportybet|bet9ja|betking|1xbet|nairabet|merrybet|betway|msport|bangbet|livescore bet|betano|"
+        r"paripesa|22bet|betwinner|lotto|baba ijebu|premier lotto)\b")),
+    ("Contributions (Ajo, Esusu)", re.compile(r"\b(ajo|esusu|adashe|thrift|cooperative|coop society)\b")),
+    ("Subscriptions", re.compile(
+        r"\b(netflix|spotify|showmax|apple\.com|apple music|youtube premium|youtube music|prime video|"
+        r"boomplay|audiomack|deezer|icloud|google one|canva|chatgpt|disney)\b")),
+    ("Feeding & Groceries", re.compile(r"\b(chowdeck|glovo|heyfood|jumia food|foodcourt|eden life)\b")),
+)
+
+
+def known_merchant(text: str) -> str | None:
+    """The category a plainly named merchant belongs to, or None."""
+    low = text.lower()
+    for category, rx in KNOWN_MERCHANTS:
+        if rx.search(low):
+            return category
+    return None
+
+
 def normalize_text(text: str) -> str:
     """Normalize Nigerian bank narration strings while preserving merchant and channel tokens."""
     if not text:
@@ -336,7 +365,18 @@ class ExpenseCategoriser:
         return [self._decide(t, probs, classes) for t, probs in zip(texts, all_probs)]
 
     @staticmethod
+    def _known(text: str) -> dict[str, Any] | None:
+        cat = known_merchant(text)
+        if cat is None:
+            return None
+        return {"category": cat, "confidence": 0.95, "source": "known_merchant",
+                "reason": "A merchant known by name"}
+
+    @staticmethod
     def _rule_result(text: str) -> dict[str, Any]:
+        known = ExpenseCategoriser._known(text)
+        if known:
+            return known
         cat, conf, kw = rule_based_predict_one(text)
         return {
             "category": cat,
@@ -346,6 +386,9 @@ class ExpenseCategoriser:
         }
 
     def _decide(self, text: str, probs: np.ndarray, classes: list[str]) -> dict[str, Any]:
+        known = self._known(text)
+        if known:
+            return known
         best_idx = int(np.argmax(probs))
         best_prob = float(probs[best_idx])
         best_cat = str(classes[best_idx])

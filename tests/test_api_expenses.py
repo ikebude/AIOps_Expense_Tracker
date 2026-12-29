@@ -99,4 +99,4 @@ def test_seeded_forecast_runs(make_client):
 
 def test_categories(make_client):
     c = make_client()
-    assert len(c.get("/v1/categories").json()["categories"]) == 10
+    assert len(c.get("/v1/categories").json()["categories"]) == 14  # ten original + savings, betting, ajo, subscriptions (Dec 2026)

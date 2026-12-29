@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { changeCategory, deleteExpense } from '../lib/api'
+import { changeCategory, deleteExpense, keepCounting } from '../lib/api'
 import { formatNGN } from '../lib/format'
 
 function Anomaly({ a }) {
@@ -15,6 +15,37 @@ function Anomaly({ a }) {
 }
 
 const isAuto = (e) => e.category_source !== 'user' && e.category_source !== 'seed'
+
+const LINKS = {
+  moved: 'Moved between your accounts',
+  reversed: 'Reversed by the bank',
+}
+
+// Moved and reversed rows stay listed but are left out of the totals; one tap counts them again.
+function Linked({ e, canWrite, onChanged, onError }) {
+  if (!LINKS[e.link]) return null
+  return (
+    <span className="linked">
+      <span className="badge">{LINKS[e.link]}</span>
+      {canWrite && (
+        <button
+          type="button"
+          className="link"
+          onClick={async () => {
+            try {
+              await keepCounting(e.id)
+              onChanged({ ...e, link: 'kept' })
+            } catch (err) {
+              onError(err.message)
+            }
+          }}
+        >
+          Count it
+        </button>
+      )}
+    </span>
+  )
+}
 
 function Category({ e, categories, canWrite, onChanged, onError }) {
   if (!canWrite || !categories?.length) {
@@ -63,6 +94,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
   const cat = (e) => (
     <Category e={e} categories={categories} canWrite={canWrite} onChanged={(r) => onChanged?.(r)} onError={setError} />
   )
+  const linked = (e) => <Linked e={e} canWrite={canWrite} onChanged={(r) => onChanged?.(r)} onError={setError} />
   const del = (e) =>
     canWrite && (
       <button type="button" className="link" onClick={() => remove(e)} aria-label={`Delete ${e.merchant || e.narration} on ${e.date}`}>
@@ -89,6 +121,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
             <div className="meta">
               {cat(e)}
               {e.tag && <span className="tag">{e.tag}</span>}
+              {linked(e)}
             </div>
             <Anomaly a={e.anomaly} />
             {del(e)}
@@ -117,6 +150,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
               <td>
                 {cat(e)}
                 {e.tag && <span className="tag">{e.tag}</span>}
+                {linked(e)}
               </td>
               <td className="num">{formatNGN(e.amount_ngn)}</td>
               {canWrite && <td>{del(e)}</td>}

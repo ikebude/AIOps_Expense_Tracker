@@ -1,7 +1,7 @@
 # The web app's server. The nginx image fills in ${API_ORIGIN} when the container starts
 # (only variables that are set are replaced, so nginx's own $uri stays as it is).
 server {
-  listen 80;
+  listen 8080;
   root /usr/share/nginx/html;
   index index.html;
   server_tokens off;

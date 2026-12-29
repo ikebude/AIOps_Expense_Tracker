@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   addMember,
   cancelInvite,
@@ -7,7 +7,12 @@ import {
   createApiKey,
   createWorkspace,
   deleteAccount,
+  downloadAuditCsv,
   downloadWorkspaceData,
+  endOtherSessions,
+  endSession,
+  listSessions,
+  API_BASE,
   listApiKeys,
   listInvites,
   listMembers,
@@ -196,9 +201,81 @@ function YourData({ workspace }) {
       <p className="hint">Download every expense, income line, budget, rule and correction in {workspace.name} as one file.</p>
       <button type="button" onClick={run(() => downloadWorkspaceData(workspace.id), 'Download started')}>
         Download all data
+      </button>{' '}
+      <button type="button" onClick={run(() => downloadAuditCsv(workspace.id), 'Download started')}>
+        Download the activity log
       </button>
       {view}
     </section>
+  )
+}
+
+// Where this person is signed in. A sign-in ends after an hour without use, or 7 days at most.
+function Sessions() {
+  const [list, setList] = useState(null)
+  const [error, setError] = useState('')
+  const load = () =>
+    listSessions()
+      .then((r) => setList(r.sessions))
+      .catch(() => setList(null)) // older servers have no list; the section stays hidden
+  useEffect(() => {
+    load()
+  }, [])
+  if (!list) return null
+  const act = (fn) => async () => {
+    setError('')
+    try {
+      await fn()
+      load()
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+  return (
+    <section className="card" aria-labelledby="sessions-h">
+      <h2 id="sessions-h">Where you're signed in</h2>
+      <p className="hint">A sign-in ends after an hour without use, or 7 days at most.</p>
+      <ul className="cards always">
+        {list.map((s) => (
+          <li key={s.id} className="row-top">
+            <span>
+              {s.user_agent || 'Unknown browser'}
+              <br />
+              <span className="hint">
+                {s.ip || ''} · last used {new Date((s.last_seen_at || s.created_at) * 1000).toLocaleString('en-NG')}
+              </span>
+            </span>
+            {s.current ? (
+              <span className="tag">This one</span>
+            ) : (
+              <button type="button" className="link" onClick={act(() => endSession(s.id))}>
+                End this sign-in
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {list.length > 1 && (
+        <button type="button" onClick={act(endOtherSessions)}>
+          End all other sign-ins
+        </button>
+      )}
+      {error && (
+        <p className="field-err" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  )
+}
+
+function Legal() {
+  return (
+    <p className="hint">
+      <a href={`${API_BASE}/legal/terms`} target="_blank" rel="noreferrer">Terms</a> ·{' '}
+      <a href={`${API_BASE}/legal/privacy`} target="_blank" rel="noreferrer">Privacy</a> ·{' '}
+      <a href={`${API_BASE}/legal/refunds`} target="_blank" rel="noreferrer">Refunds</a>
+    </p>
   )
 }
 
@@ -290,7 +367,9 @@ export default function SettingsPage({ workspace, me, onWorkspaceCreated, onWork
     <div className="grid">
       <div className="col">
         <Account me={me} onWorkspaceCreated={onWorkspaceCreated} />
+        <Sessions />
         <DeleteAccount onDeleted={onAccountDeleted} />
+        <Legal />
       </div>
       <div className="col">
         <section className="card">

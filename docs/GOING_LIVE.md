@@ -47,7 +47,10 @@ What the setup already does:
 | `EXPENSE_SMTP_*` | Without them, password resets, invitations and summaries never arrive. |
 | `EXPENSE_PAYSTACK_SECRET_KEY` | Test key first; live key only after a full test payment. In Paystack's dashboard, set the webhook URL to `https://<api address>/v1/billing/paystack/webhook`. |
 | `EXPENSE_BILLING_ENFORCE` | `1` when you start charging. Until then limits are shown but not applied. |
-| `EXPENSE_PRICE_PLUS_NGN`, `EXPENSE_PRICE_BUSINESS_NGN` | The real monthly prices (placeholders now: ₦1,500 and ₦7,500). |
+| `EXPENSE_PAYSTACK_WEBHOOK_SECRET` | The webhook signing secret (`whsec_...`) from Paystack's webhook settings. The server then checks the newer `Paystack-Signature` header and refuses calls over five minutes old; the older header still works as a fallback. |
+| `EXPENSE_PRICE_PLUS_NGN`, `EXPENSE_PRICE_BUSINESS_NGN` | The real monthly prices (placeholders now: ₦1,500 and ₦7,500). A year paid at once costs ten months. |
+| `EXPENSE_ENV` | `production` hides the developer API pages (`/docs`). |
+| `EXPENSE_LEGAL_*`, `EXPENSE_SUPPORT_EMAIL`, `EXPENSE_DATA_LOCATION` | Fill in the Terms, Privacy and Refunds pages (`/legal/terms` and so on, on the API address) and `/.well-known/security.txt`. Paystack's go-live review looks for these pages. They say "Draft" until `EXPENSE_LEGAL_REVIEWED=1`, which you set after a lawyer has read them. The refund window (`EXPENSE_REFUND_DAYS`, 7 by default) is your decision. |
 | `EXPENSE_API_KEY` | Leave empty. It only exists to upgrade an install from before accounts. |
 
 The API logs a plain-language warning at start-up for risky settings (http links, billing on
@@ -58,18 +61,16 @@ To give someone a plan by hand (a pilot, a bank transfer, a refund):
 
 ## 4. Scheduled jobs
 
-Add these to the server's crontab (`crontab -e`), with the folder you cloned into:
+The `jobs` container does the regular work by itself, with no crontab:
 
-```
-# 02:15 every night: back up both databases and the models (keeps the newest 14)
-15 2 * * * cd /path/to/AIOps_Expense_Tracker && docker compose -f deploy/docker-compose.prod.yml exec -T api python -m ml.backup
-# 03:00 every Sunday: check the newest backup opens and counts
-0 3 * * 0 cd /path/to/AIOps_Expense_Tracker && docker compose -f deploy/docker-compose.prod.yml exec -T api python -m ml.backup drill
-# 07:00 on the 1st: last month's summary emails
-0 7 1 * * cd /path/to/AIOps_Expense_Tracker && docker compose -f deploy/docker-compose.prod.yml exec -T api python -m ml.money monthly
-# every 10 minutes: retry emails that couldn't be sent
-*/10 * * * * cd /path/to/AIOps_Expense_Tracker && docker compose -f deploy/docker-compose.prod.yml exec -T api python -m ml.mail send
-```
+- every 5 minutes it sends waiting emails, and reminds owners 7, 3 and 1 days before a paid plan
+  ends (plans are paid ahead and don't renew by themselves), and once when it has stopped;
+- every night at 02:00 Lagos time it backs up both databases and the models (keeps the newest 14),
+  then opens the new archive and checks each database in it;
+- on the 1st of each month at 07:00 it sends last month's summary emails.
+
+Check it is running with `docker compose -f deploy/docker-compose.prod.yml logs jobs`. If you set
+up the crontab lines from an earlier version of this guide, remove them.
 
 ## 5. Backups and restoring
 

@@ -24,6 +24,17 @@ CATEGORIES: list[str] = [
     "Miscellaneous",
 ]
 
+# Added Dec 2026 for money Nigerians move or pay that isn't the ten above. The synthetic training
+# data has none of these, so the model never predicts them: built-in merchant names
+# (ml/categoriser.py KNOWN_MERCHANTS), the person's own rules and their changes put rows here.
+EXTRA_CATEGORIES: list[str] = [
+    "Savings & Investments",
+    "Betting & Gaming",
+    "Contributions (Ajo, Esusu)",
+    "Subscriptions",
+]
+ALL_CATEGORIES: list[str] = CATEGORIES + EXTRA_CATEGORIES
+
 BANKS: list[str] = ["GTBank", "Access Bank", "OPay", "Kuda", "Moniepoint"]
 
 

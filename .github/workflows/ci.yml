@@ -102,7 +102,8 @@ jobs:
         run: docker build -f Dockerfile.web -t expense-web .
       - name: Check its security headers
         run: |
-          docker run -d --name web -p 8080:80 -e API_ORIGIN=https://api.example.com expense-web
+          docker run -d --name web -p 8080:8080 --cap-drop ALL --security-opt no-new-privileges:true \
+            -e API_ORIGIN=https://api.example.com expense-web
           for i in $(seq 1 20); do curl -fsS -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
           curl -fsSI http://127.0.0.1:8080/ | tee /tmp/h.txt
           grep -qi "content-security-policy:.*connect-src 'self' https://api.example.com" /tmp/h.txt
@@ -110,6 +111,7 @@ jobs:
           grep -qi "x-content-type-options: nosniff" /tmp/h.txt
           if grep -qi "^server: nginx/" /tmp/h.txt; then echo "nginx version is showing"; exit 1; fi
           curl -fsS http://127.0.0.1:8080/some/page | grep -q '<div id="root">'
+          [ "$(docker exec web id -u)" != "0" ]  # nginx doesn't run as root
       - name: Build the API image and run it the way production does
         run: |
           docker build -f Dockerfile.api -t expense-api .
@@ -127,4 +129,6 @@ jobs:
           docker exec api python -m ml.backup drill
       - name: Container logs
         if: failure()
-        run: docker logs api || true
+        run: |
+          docker logs web || true
+          docker logs api || true
