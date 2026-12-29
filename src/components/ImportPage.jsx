@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { importAlerts, importCsv } from '../lib/api'
-import { formatNGN } from '../lib/format'
+import { formatNGN, linkedText } from '../lib/format'
 
 const BANKS = ['auto', 'GTBank', 'Access Bank', 'OPay', 'Kuda', 'Zenith Bank', 'UBA', 'First Bank', 'Moniepoint', 'PalmPay', 'Wema/ALAT']
 const MAP_FIELDS = [
@@ -21,14 +21,6 @@ async function toBase64(file) {
 }
 
 const isExcel = (f) => /\.xlsx$/i.test(f.name) || f.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-
-// What the save left out of the totals, in words.
-export function linkedText(r) {
-  const parts = []
-  if (r?.moved_pairs) parts.push(`${r.moved_pairs} moved between your own accounts`)
-  if (r?.reversed_pairs) parts.push(`${r.reversed_pairs} reversed by the bank`)
-  return parts.length ? ` Left out of your totals: ${parts.join(' and ')}.` : ''
-}
 
 export default function ImportPage({ canWrite, onSaved }) {
   const [text, setText] = useState('')

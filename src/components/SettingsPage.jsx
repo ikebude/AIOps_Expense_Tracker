@@ -220,7 +220,6 @@ function Sessions() {
       .catch(() => setList(null)) // older servers have no list; the section stays hidden
   useEffect(() => {
     load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   if (!list) return null
   const act = (fn) => async () => {
