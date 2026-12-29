@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import './App.css'
 import {
+  API_BASE,
   ApiError,
   clearSession,
   getCategories,
@@ -20,13 +21,13 @@ import AuthScreen from './components/AuthScreen'
 import Nav from './components/Nav'
 import { pageFromHash } from './lib/pages'
 import ImportPage from './components/ImportPage'
+import InsightsPage from './components/InsightsPage'
 import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
 import SettingsPage from './components/SettingsPage'
 import BillingPage from './components/BillingPage'
 import FeedbackPage from './components/FeedbackPage'
-import PrivacyPage from './components/PrivacyPage'
 import StartHere from './components/StartHere'
 import SummaryCards from './components/SummaryCards'
 import ExpenseForm from './components/ExpenseForm'
@@ -260,7 +261,7 @@ export default function App() {
   }, [])
 
   const goto = (id) => {
-    if (page !== 'feedback' && page !== 'privacy') setLastPage(page)
+    if (page !== 'feedback') setLastPage(page)
     setPage(id)
     try {
       window.history.replaceState(null, '', `#/${id}`)
@@ -345,6 +346,8 @@ export default function App() {
         return <ImportPage canWrite={canWrite} start={importStart} onDone={() => goto('overview')} />
       case 'feedback':
         return <FeedbackPage isAdmin={Boolean(user?.is_admin)} from={lastPage} />
+      case 'insights':
+        return <InsightsPage key={wsId} />
       case 'budgets':
         return <BudgetsPage categories={categories} canWrite={canWrite} />
       case 'income':
@@ -411,17 +414,15 @@ export default function App() {
         <ThemeToggle />
       </header>
 
-      {page === 'privacy' && <PrivacyPage signedIn={auth === 'ready'} onBack={() => goto(auth === 'ready' ? lastPage : 'overview')} />}
-      {auth === 'none' && page !== 'privacy' && <AuthScreen onSignedIn={onSignedIn} onPrivacy={() => goto('privacy')} />}
+      {auth === 'none' && <AuthScreen onSignedIn={onSignedIn} />}
       {auth === 'checking' &&
         (authError ? (
           <ErrorState message={authError} onRetry={checkSession} />
         ) : (
           <Skeleton rows={2} label="Signing in" />
         ))}
-      {auth === 'ready' && page !== 'privacy' && <Nav page={page} onPage={goto} />}
+      {auth === 'ready' && <Nav page={page} onPage={goto} />}
       {auth === 'ready' &&
-        page !== 'privacy' &&
         (current?.suspended ? (
           <ErrorState message="This workspace is suspended. Contact support." />
         ) : current ? (
@@ -434,13 +435,11 @@ export default function App() {
         ) : (
           <ErrorState message="You're not in any workspace yet." />
         ))}
-      {auth === 'ready' && page !== 'privacy' && (
-        <footer className="foot">
-          <button type="button" className="link" onClick={() => goto('privacy')}>
-            What we keep and how to delete it
-          </button>
-        </footer>
-      )}
+      <footer className="foot">
+        <a href={`${API_BASE}/legal/terms`} target="_blank" rel="noreferrer">Terms</a> ·{' '}
+        <a href={`${API_BASE}/legal/privacy`} target="_blank" rel="noreferrer">What we keep</a> ·{' '}
+        <a href={`${API_BASE}/legal/refunds`} target="_blank" rel="noreferrer">Refunds</a>
+      </footer>
     </div>
   )
 }

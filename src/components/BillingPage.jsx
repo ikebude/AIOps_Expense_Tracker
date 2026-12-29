@@ -32,6 +32,7 @@ function Usage({ label, used, limit }) {
 export default function BillingPage({ isOwner }) {
   const ws = getWorkspaceId()
   const { status, data, error, reload } = useAsync(() => getBilling(ws), ws)
+  const [months, setMonths] = useState('1')
   const [msg, setMsg] = useState({ error: '', ok: '' })
   const [busy, setBusy] = useState('')
 
@@ -57,7 +58,7 @@ export default function BillingPage({ isOwner }) {
   const upgrade = async (plan) => {
     setBusy(plan)
     try {
-      const { authorization_url: url } = await startCheckout(ws, plan)
+      const { authorization_url: url } = await startCheckout(ws, plan, Number(months) || 1)
       // The server only returns Paystack's own checkout address.
       if (!/^https:\/\/[a-z0-9.-]+\.paystack\.com\//.test(url)) throw new Error('Unexpected payment address')
       window.location.assign(url)
@@ -122,9 +123,21 @@ export default function BillingPage({ isOwner }) {
               </li>
             ))}
           </ul>
+          {isOwner && data.payments_enabled && (
+            <label className="field">
+              <span>Pay for</span>
+              <select value={months} onChange={(e) => setMonths(e.target.value)}>
+                {(data.terms || [{ months: 1, pay_for_months: 1 }]).map((t) => (
+                  <option key={t.months} value={t.months}>
+                    {t.months === 1 ? '1 month' : t.pay_for_months < t.months ? `${t.months} months (pay for ${t.pay_for_months})` : `${t.months} months`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <p className="hint">
             {data.payments_enabled
-              ? 'You pay on Paystack. Each payment adds 30 days; paying early adds to the days you have left.'
+              ? "You pay on Paystack. Each payment adds the months you choose; paying early adds to the days you have left. Plans don't renew by themselves: owners get an email 7, 3 and 1 days before the end."
               : "You can't pay yet: everything is free while the app is being tested."}
             {!isOwner && ' Only an owner of this workspace can pay.'}
           </p>

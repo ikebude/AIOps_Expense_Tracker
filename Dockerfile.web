@@ -9,9 +9,11 @@ COPY public/ public/
 COPY src/ src/
 RUN npm run build
 
-FROM nginx:1.27-alpine
+# The unprivileged build runs nginx as user 101 (not root) and listens on 8080 (Dec 2026).
+FROM nginxinc/nginx-unprivileged:1.27-alpine
 # The address the browser calls for the API; the security policy allows only that one.
 ENV API_ORIGIN=http://localhost:8000
 COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/dist /usr/share/nginx/html
-EXPOSE 80
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1

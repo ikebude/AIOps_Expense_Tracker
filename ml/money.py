@@ -21,9 +21,24 @@ def _ngn(kobo: int) -> str:
     return f"₦{kobo / 100:,.2f}"
 
 
-def budget_status(ws: str, month: str) -> list[dict[str, Any]]:
+def month_passed_pct(month: str, today: dt.date | None = None) -> float:
+    """How much of the month has gone, in percent (100 for a past month, 0 for a future one)."""
+    today = today or dt.date.today()
+    first = dt.date.fromisoformat(month + "-01")
+    nxt = (first.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+    if today < first:
+        return 0.0
+    if today >= nxt:
+        return 100.0
+    return round(today.day / (nxt - first).days * 100, 1)
+
+
+def budget_status(ws: str, month: str, today: dt.date | None = None) -> list[dict[str, Any]]:
+    """Each budget with what's spent, and whether spending is ahead of the month: 70% of Feeding
+    gone by the 12th is ahead, even though the budget isn't used up yet."""
     limits = store.budgets(ws)
     spent = store.spent_by_category(ws, month)
+    passed = month_passed_pct(month, today)
     out = []
     for category in sorted(limits):
         limit, used = limits[category], spent.get(category, 0)
@@ -34,6 +49,9 @@ def budget_status(ws: str, month: str) -> list[dict[str, Any]]:
             "spent_ngn": used / 100,
             "left_ngn": (limit - used) / 100,
             "used_pct": pct,
+            "month_passed_pct": passed,
+            # Ahead of pace: 15 points or more over the share of the month gone, before the end.
+            "ahead_of_pace": pct < 100 and passed < 100 and pct - passed >= 15,
             "status": "over" if pct >= 100 else "near" if pct >= LEVELS[0] else "ok",
         })
     return out

@@ -406,12 +406,14 @@ def _spaced_rows(
 # ---- Checking against the statement's own balance ------------------------------------------
 
 
-def check_balance(rows: list[dict[str, Any]], balances: list[float | None]) -> dict[str, Any] | None:
+def check_balance(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Do the amounts add up to the statement's running balance? None when it has no balance column.
 
     Each row moves the balance by its amount. Statements run oldest first or newest first, so both
-    are tried. ``off`` holds the positions of rows that don't fit, for the person to look at."""
+    are tried. Rows the balance showed the wrong way round are already corrected by then
+    (``ingestion.check_with_balance``). ``off`` holds the positions of rows that don't fit, for the person to look at."""
     signed = [round(r["amount_ngn"] * (1 if r["tx_type"] == "income" else -1), 2) for r in rows]
+    balances = [r.get("balance") for r in rows]
     pairs = [i for i in range(1, len(rows)) if balances[i] is not None and balances[i - 1] is not None]
     if not pairs:
         return None
@@ -431,7 +433,7 @@ def check_balance(rows: list[dict[str, Any]], balances: list[float | None]) -> d
 # ---- Pasted bank alerts ------------------------------------------------------------------
 
 MAX_ALERTS = 300
-_ALERT_MONEY = re.compile(r"(?i)(?:NGN|₦|#|\bN(?=\s?\d))\s?([\d,]+(?:\.\d{1,2})?)")
+_ALERT_MONEY = re.compile(r"(?i)(?:(?:NGN|₦|#|\bN(?=\s?\d))\s?|\b(?:amt|amount)\s*[:=]\s*)([\d,]+(?:\.\d{1,2})?(?:\s?[km]\b)?)")
 _ALERT_BALANCE = re.compile(
     r"(?i)\b(?:avail(?:able)?\.?\s*bal(?:ance)?|cur(?:rent)?\.?\s*bal(?:ance)?|new\s+bal(?:ance)?|total\s+bal(?:ance)?"
     r"|bal(?:ance)?)\b\s*(?:is|now)?\s*[:=]?\s*(?:NGN|₦|N|#)?\s?-?([\d,]+(?:\.\d{1,2})?)\s?(?:CR|DR)?"
@@ -491,14 +493,32 @@ def split_alerts(text: str) -> list[str]:
     # A blank line inside one alert leaves a part with no amount: put it back with its neighbour.
     out: list[str] = []
     for part in joined:
-        if out and (not _ALERT_MONEY.search(part) or not _ALERT_MONEY.search(out[-1])):
+        # Other texts pasted along with the alerts, such as a one-time code, stay apart and are left out.
+        belongs = _alert_date(part) or _ALERT_BALANCE.search(part) or _ALERT_TEXT.search(part) or _ALERT_LABEL.search(part)
+        if out and (not _ALERT_MONEY.search(part) and belongs or not _ALERT_MONEY.search(out[-1])):
             out[-1] += "\n" + part
         else:
             out.append(part)
     return out[: MAX_ALERTS + 1]
 
 
-def parse_alerts(text: str, default_date: str = "") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+# Zenith and others put the description on a line of its own, in capitals and with no label.
+_ALERT_BARE = re.compile(r"(?m)^(?!.*[:=]|.*ALERT|.*[a-z])[^A-Z\n]*[A-Z]{2,}[ /-].*$")
+
+
+def _alert_narration(alert: str, spent: bool) -> str:
+    said = _ALERT_TEXT.search(alert)
+    text = said.group(1).strip(" -/.") if said else ""
+    if len(text) > 2 and re.search(r"[A-Za-z]{2}", text):  # not only a reference number
+        return text
+    bare = _ALERT_BARE.search(alert)
+    if bare and not _ALERT_MONEY.search(bare.group(0)):
+        return bare.group(0)
+    party = _ALERT_PARTY.search(alert)
+    return party.group(1) if party else text or ("Bank alert" if spent else "Money in")
+
+
+def parse_alerts(text: str, default_date: str = "", bank_hint: str = "auto") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Expenses and income from pasted SMS or email alerts, and the ones left out with the reason.
 
     An alert with no date takes ``default_date``; without one it is left out, never given today's date."""
@@ -529,16 +549,10 @@ def parse_alerts(text: str, default_date: str = "") -> tuple[list[dict[str, Any]
         if not valid_iso_date(iso):
             skipped.append({"line": n, "reason": "no date in the alert"})
             continue
-        said = _ALERT_TEXT.search(without_balance)
-        if said and len(said.group(1).strip(" -/.")) > 2:
-            narration = said.group(1)
-        else:
-            party = _ALERT_PARTY.search(without_balance)
-            narration = party.group(1) if party else ("Money in" if not spent else "Bank alert")
-        narration = " ".join(narration.strip(" -/.:").split())[:200]
+        narration = " ".join(_alert_narration(without_balance, spent).strip(" -/.:").split())[:200]
         channel, merchant = infer_channel_and_merchant(narration)
         rows.append({
-            "date": iso, "bank": _bank_from_preamble([alert]) or "", "channel": channel, "merchant": merchant,
+            "date": iso, "bank": bank_hint if bank_hint.lower() != "auto" else _bank_from_preamble([alert]) or "", "channel": channel, "merchant": merchant,
             "narration": narration, "amount_ngn": amount, "tx_type": "expense" if spent else "income",
         })
     return rows, skipped

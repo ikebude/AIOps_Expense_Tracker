@@ -6,11 +6,12 @@ There is no function that reads across workspaces.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date as _date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Iterator
@@ -47,6 +48,16 @@ _MIGRATIONS = (
     ("expenses", "fingerprint", "TEXT"),
     ("expenses", "tag", "TEXT NOT NULL DEFAULT ''"),
 )
+# Run after _INDEXES, which creates the income table.
+_LATE_MIGRATIONS = (
+    # Dec 2026: "moved" (between the person's own accounts), "reversed" (a debit the bank gave
+    # back), "kept" (the person said to count it). Moved and reversed rows stay listed but are
+    # left out of every total; link_id names the row on the other side.
+    ("expenses", "link", "TEXT NOT NULL DEFAULT ''"),
+    ("expenses", "link_id", "TEXT"),
+    ("income", "link", "TEXT NOT NULL DEFAULT ''"),
+    ("income", "link_id", "TEXT"),
+)
 _INDEXES = """
 CREATE INDEX IF NOT EXISTS ix_expenses_ws_date ON expenses(workspace_id, date);
 CREATE INDEX IF NOT EXISTS ix_corrections_ws ON corrections(workspace_id, applied);
@@ -75,11 +86,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_expenses_ws_fp ON expenses(workspace_id, fi
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
+    _add_columns(conn, _MIGRATIONS)
+    conn.executescript(_INDEXES)
+    _add_columns(conn, _LATE_MIGRATIONS)
+
+
+def _add_columns(conn: sqlite3.Connection, migrations: tuple) -> None:
     # BEGIN IMMEDIATE takes the write lock first, so two connections opening a fresh database
     # at the same moment can't both see a column missing and both try to add it.
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for table, column, decl in _MIGRATIONS:
+        for table, column, decl in migrations:
             cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
             if column not in cols:
                 try:
@@ -91,7 +108,6 @@ def _migrate(conn: sqlite3.Connection) -> None:
     except BaseException:
         conn.rollback()
         raise
-    conn.executescript(_INDEXES)
 
 
 _PREPARED: set[str] = set()
@@ -171,6 +187,9 @@ def mark_applied(ws: str, max_id: int) -> None:
 
 # ---- expenses ----------------------------------------------------------------
 
+# Rows that count toward totals: not moved between the person's own accounts, not reversed.
+COUNTS = "link NOT IN ('moved', 'reversed')"
+
 def to_kobo(amount_ngn: float) -> int:
     return int((Decimal(str(amount_ngn)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
@@ -182,6 +201,7 @@ def _row_to_expense(r: sqlite3.Row) -> dict[str, Any]:
     d.pop("workspace_id", None)
     d.pop("fingerprint", None)
     d.setdefault("tag", "")
+    d["link"] = d.get("link") or ""
     return d
 
 
@@ -319,7 +339,8 @@ def list_expenses(
 
 def all_expenses(ws: str) -> list[dict[str, Any]]:
     with connect() as c:
-        rows = c.execute("SELECT * FROM expenses WHERE workspace_id = ? ORDER BY date, id", (ws,)).fetchall()
+        rows = c.execute(f"SELECT * FROM expenses WHERE workspace_id = ? AND {COUNTS} ORDER BY date, id",
+                         (ws,)).fetchall()
     return [_row_to_expense(r) for r in rows]
 
 
@@ -329,7 +350,7 @@ def category_fingerprint(ws: str) -> tuple:
     with connect() as c:
         rows = c.execute(
             "SELECT category, COUNT(*), SUM(amount_kobo) FROM expenses WHERE workspace_id = ?"
-            " GROUP BY category ORDER BY category",
+            f" AND {COUNTS} GROUP BY category ORDER BY category",
             (ws,),
         ).fetchall()
     return tuple(tuple(r) for r in rows)
@@ -348,7 +369,8 @@ def month_totals(ws: str, month: str) -> tuple[int, int, list[dict[str, Any]]]:
     with connect() as c:
         rows = c.execute(
             "SELECT category, SUM(amount_kobo) AS kobo, COUNT(*) AS n FROM expenses"
-            " WHERE workspace_id = ? AND substr(date, 1, 7) = ? GROUP BY category ORDER BY kobo DESC, category",
+            f" WHERE workspace_id = ? AND substr(date, 1, 7) = ? AND {COUNTS}"
+            " GROUP BY category ORDER BY kobo DESC, category",
             (ws, month),
         ).fetchall()
     cats = [{"category": r["category"], "total_ngn": r["kobo"] / 100, "count": r["n"]} for r in rows]
@@ -432,6 +454,7 @@ def _row_to_income(r: sqlite3.Row) -> dict[str, Any]:
     d["amount_ngn"] = d.pop("amount_kobo") / 100
     for k in ("created_at", "workspace_id", "fingerprint"):
         d.pop(k, None)
+    d["link"] = d.get("link") or ""
     return d
 
 
@@ -493,7 +516,8 @@ def delete_expense(ws: str, exp_id: str) -> bool:
 def month_income_kobo(ws: str, month: str) -> int:
     with connect() as c:
         return c.execute(
-            "SELECT COALESCE(SUM(amount_kobo), 0) FROM income WHERE workspace_id = ? AND substr(date, 1, 7) = ?",
+            "SELECT COALESCE(SUM(amount_kobo), 0) FROM income WHERE workspace_id = ? AND substr(date, 1, 7) = ?"
+            f" AND {COUNTS}",
             (ws, month),
         ).fetchone()[0]
 
@@ -533,7 +557,7 @@ def spent_by_category(ws: str, month: str) -> dict[str, int]:
     with connect() as c:
         rows = c.execute(
             "SELECT category, SUM(amount_kobo) AS k FROM expenses WHERE workspace_id = ? AND substr(date, 1, 7) = ?"
-            " GROUP BY category",
+            f" AND {COUNTS} GROUP BY category",
             (ws, month),
         ).fetchall()
     return {r["category"]: r["k"] for r in rows}
@@ -553,7 +577,7 @@ def tag_totals(ws: str, month: str) -> list[dict[str, Any]]:
     with connect() as c:
         rows = c.execute(
             "SELECT tag, SUM(amount_kobo) AS k, COUNT(*) AS n FROM expenses WHERE workspace_id = ?"
-            " AND substr(date, 1, 7) = ? AND tag != '' GROUP BY tag ORDER BY k DESC, tag",
+            f" AND substr(date, 1, 7) = ? AND tag != '' AND {COUNTS} GROUP BY tag ORDER BY k DESC, tag",
             (ws, month),
         ).fetchall()
     return [{"tag": r["tag"], "total_ngn": r["k"] / 100, "count": r["n"]} for r in rows]
@@ -567,3 +591,132 @@ def expenses_for_export(ws: str, month: str | None) -> list[dict[str, Any]]:
     with connect() as c:
         rows = c.execute(f"SELECT * FROM expenses {where} ORDER BY date, id", tuple(args)).fetchall()
     return [_row_to_expense(r) for r in rows]
+
+
+# ---- moves between own accounts, and reversals ------------------------------------
+
+_REVERSAL = re.compile(r"\b(REVERSAL|REVERSED|RVSL|REV|REFUND|REFUNDED|RETURNED)\b")
+_TRANSFER = re.compile(r"\b(TRF|TRSF|TRANSFER|NIP|FT|TO SELF|OWN ACCOUNT|SELF)\b")
+MOVE_DAYS = 3
+REVERSAL_DAYS = 7
+
+
+def _day(iso: str) -> int:
+    return _date.fromisoformat(iso).toordinal()
+
+
+def pair_links(ws: str, owner_names: tuple[str, ...] = ()) -> dict[str, int]:
+    """Find money moved between the person's own accounts and debits the bank reversed.
+
+    A move: the same amount out of one bank and into a different one within 3 days, with
+    transfer words (or the person's own name) in a narration. Before this, moving ₦50,000 from
+    GTBank to OPay counted as ₦50,000 spent and ₦50,000 earned. A reversal: a credit with
+    reversal words (REVERSAL, RVSL, REFUND) for the same amount within 7 days after a debit.
+    Both sides stay listed, marked, and leave the totals. The closest date wins, each row pairs
+    once, and rows the person marked "kept" are never paired again."""
+    names = tuple(n.upper() for n in owner_names if n and len(n) >= 3)
+    with connect() as c:
+        out = [dict(r) for r in c.execute(
+            "SELECT id, date, bank, narration, amount_kobo FROM expenses WHERE workspace_id = ? AND link = ''", (ws,))]
+        inc = [dict(r) for r in c.execute(
+            "SELECT id, date, bank, narration, amount_kobo FROM income WHERE workspace_id = ? AND link = ''", (ws,))]
+        by_amount: dict[int, list[dict[str, Any]]] = {}
+        for i in inc:
+            by_amount.setdefault(i["amount_kobo"], []).append(i)
+        used: set[str] = set()
+        found = {"moved": 0, "reversed": 0}
+        for e in sorted(out, key=lambda r: (r["date"], r["id"])):
+            ed = _day(e["date"])
+            best = None
+            for i in by_amount.get(e["amount_kobo"], ()):
+                if i["id"] in used:
+                    continue
+                gap = _day(i["date"]) - ed
+                inc_text = i["narration"].upper()
+                if _REVERSAL.search(inc_text) and 0 <= gap <= REVERSAL_DAYS:
+                    kind = "reversed"
+                elif (abs(gap) <= MOVE_DAYS and e["bank"] and i["bank"] and e["bank"] != i["bank"]
+                      and (_TRANSFER.search(e["narration"].upper()) or _TRANSFER.search(inc_text)
+                           or any(n in inc_text or n in e["narration"].upper() for n in names))):
+                    kind = "moved"
+                else:
+                    continue
+                if best is None or abs(gap) < best[0]:
+                    best = (abs(gap), i, kind)
+            if best:
+                _, i, kind = best
+                used.add(i["id"])
+                c.execute("UPDATE expenses SET link = ?, link_id = ? WHERE workspace_id = ? AND id = ?",
+                          (kind, i["id"], ws, e["id"]))
+                c.execute("UPDATE income SET link = ?, link_id = ? WHERE workspace_id = ? AND id = ?",
+                          (kind, e["id"], ws, i["id"]))
+                found[kind] += 1
+    return found
+
+
+def keep_counting(ws: str, row_id: str) -> bool:
+    """The person says a paired row is real spending or income: both sides count again."""
+    table = "expenses" if row_id.startswith("EXP-") else "income"
+    other = "income" if table == "expenses" else "expenses"
+    with connect() as c:
+        r = c.execute(f"SELECT link, link_id FROM {table} WHERE workspace_id = ? AND id = ?", (ws, row_id)).fetchone()
+        if r is None or r["link"] not in ("moved", "reversed"):
+            return False
+        c.execute(f"UPDATE {table} SET link = 'kept', link_id = NULL WHERE workspace_id = ? AND id = ?", (ws, row_id))
+        if r["link_id"]:
+            c.execute(f"UPDATE {other} SET link = 'kept', link_id = NULL WHERE workspace_id = ? AND id = ?",
+                      (ws, r["link_id"]))
+    return True
+
+
+def linked_totals(ws: str, month: str) -> dict[str, float]:
+    """What was left out of a month's totals: moved between own accounts, and reversed."""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT link, SUM(amount_kobo) AS k, COUNT(*) AS n FROM expenses WHERE workspace_id = ?"
+            " AND substr(date, 1, 7) = ? AND link IN ('moved', 'reversed') GROUP BY link", (ws, month)).fetchall()
+    out = {"moved_ngn": 0.0, "moved_count": 0, "reversed_ngn": 0.0, "reversed_count": 0}
+    for r in rows:
+        out[f"{r['link']}_ngn"] = r["k"] / 100
+        out[f"{r['link']}_count"] = r["n"]
+    return out
+
+
+# ---- bank charges -----------------------------------------------------------------
+
+_CHARGE_KINDS = (
+    ("stamp_duty", re.compile(r"STAMP DUTY|EMTL|ELECTRONIC MONEY TRANSFER LEVY")),
+    ("sms_alerts", re.compile(r"SMS ALERT|SMS CHARGE|SMS NOTIFICATION")),
+    ("transfer_fees", re.compile(r"TRANSFER FEE|TRANSFER CHARGE|NIP CHARGE|COMMISSION ON TRANSFER|TRF FEE")),
+    ("account_fees", re.compile(r"MAINTENANCE FEE|ACCOUNT MAINTENANCE|COT\b|CARD MAINTENANCE|CARD FEE")),
+    ("vat_on_charges", re.compile(r"VAT ON|VALUE ADDED TAX")),
+)
+
+
+def bank_charges(ws: str, month: str) -> dict[str, Any]:
+    """What the banks took in a month: stamp duty (₦50 on transfers of ₦10,000 or more, paid by
+    the sender since 2026), SMS alerts, transfer fees, account and card fees, VAT on charges."""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT narration, channel, amount_kobo FROM expenses WHERE workspace_id = ? AND substr(date, 1, 7) = ?"
+            f" AND {COUNTS} AND (channel = 'BANK_FEE' OR category = 'POS & Bank Charges')", (ws, month)).fetchall()
+    kinds: dict[str, dict[str, float]] = {}
+    total = 0
+    for r in rows:
+        text = r["narration"].upper()
+        kind = next((k for k, rx in _CHARGE_KINDS if rx.search(text)), "other")
+        entry = kinds.setdefault(kind, {"total_ngn": 0.0, "count": 0})
+        entry["total_ngn"] += r["amount_kobo"] / 100
+        entry["count"] += 1
+        total += r["amount_kobo"]
+    return {"total_ngn": total / 100, "count": len(rows), "by_kind": kinds}
+
+
+def income_by_source(ws: str, year: int) -> list[dict[str, Any]]:
+    """A year's counted income grouped by where it came from (the source or the narration)."""
+    with connect() as c:
+        rows = c.execute(
+            "SELECT CASE WHEN source != '' THEN source ELSE narration END AS s, SUM(amount_kobo) AS k, COUNT(*) AS n"
+            f" FROM income WHERE workspace_id = ? AND substr(date, 1, 4) = ? AND {COUNTS}"
+            " GROUP BY s ORDER BY k DESC LIMIT 50", (ws, str(year))).fetchall()
+    return [{"source": r["s"], "total_ngn": r["k"] / 100, "count": r["n"]} for r in rows]

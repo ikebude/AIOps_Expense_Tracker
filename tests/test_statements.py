@@ -13,9 +13,8 @@ from tests import make_statements as make
 
 
 def read(content: bytes, password: str = ""):
-    balances: list[float | None] = []
-    rows, skipped = parse_bank_csv_report(to_csv_text(content, password), balances=balances)
-    return rows, skipped, check_balance(rows, balances)
+    rows, skipped = parse_bank_csv_report(to_csv_text(content, password))
+    return rows, skipped, check_balance(rows)
 
 
 def expected(repeat: int = 1):
@@ -88,12 +87,10 @@ def test_a_web_page_called_xls() -> None:
 
 def test_balance_check_points_at_the_row_that_is_wrong() -> None:
     rows, _, _ = read(make.excel())
-    balances: list[float | None] = []
-    parse_bank_csv_report(to_csv_text(make.excel()), balances=balances)
     rows[4]["amount_ngn"] = 5000.0
-    assert check_balance(rows, balances) == {"checked": 8, "agree": 7, "off": [4]}
-    assert check_balance(list(reversed(rows)), list(reversed(balances)))["off"] == [4], "newest first works too"
-    assert check_balance(rows, [None] * len(rows)) is None
+    assert check_balance(rows) == {"checked": 8, "agree": 7, "off": [4]}
+    assert check_balance(list(reversed(rows)))["off"] == [4], "newest first works too"
+    assert check_balance([{**r, "balance": None} for r in rows]) is None
 
 
 def test_file_decoding_limits() -> None:
@@ -133,7 +130,7 @@ def test_pasted_alerts_become_expenses_and_income() -> None:
         ("2026-11-25", "NIP FROM ACME LTD SALARY", 450000.0, "income"),
         ("2026-11-26", "CHINEDU OKAFOR", 2500.0, "expense"),
     ]
-    assert [s["reason"] for s in skipped] == ["no date in the alert"]
+    assert [s["reason"] for s in skipped] == ["no date in the alert", "no amount"], "the one-time code is left out"
 
 
 @pytest.mark.parametrize("alert,text,amount,kind", [

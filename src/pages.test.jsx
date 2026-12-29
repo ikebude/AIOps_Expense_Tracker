@@ -2,13 +2,14 @@ import { describe, test, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import ImportPage from './components/ImportPage'
+import InsightsPage from './components/InsightsPage'
 import BudgetsPage from './components/BudgetsPage'
 import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
 import SettingsPage from './components/SettingsPage'
 import BillingPage from './components/BillingPage'
 import FeedbackPage from './components/FeedbackPage'
-import { formatDate, formatMonth } from './lib/format'
+import { deviceName, formatDate, formatMonth, linkedText } from './lib/format'
 import Nav from './components/Nav'
 import { pageFromHash } from './lib/pages'
 import { clearSession, takePaymentReference } from './lib/api'
@@ -101,7 +102,7 @@ describe('ImportPage', () => {
   test('alerts are pasted, and rows that look already saved are left out unless you say so', async () => {
     const f = mockApi({
       'POST /v1/alerts/import': (o) =>
-        json({ imported_count: 2, skipped_count: 0, skipped: [], similar_count: 1, balance_check: null, ...(body(o).save && { saved_count: 1, duplicate_count: 0, income_saved_count: 0, income_duplicate_count: 0 }),
+        json({ imported_count: 2, skipped_count: 0, skipped: [], similar_count: 1, balance_check: null, ...(body(o).save && { saved_count: 1, duplicate_count: 0, income_saved_count: 0, income_duplicate_count: 0, moved_pairs: 1 }),
           transactions: [
             { date: '2026-01-05', narration: 'SPAR', category: 'Feeding & Groceries', amount_ngn: 900, tx_type: 'expense', bank: '', similar: true },
             { date: '2026-01-06', narration: 'BOLT', category: 'Transport & Fuel', amount_ngn: 3000, tx_type: 'expense', bank: '' },
@@ -114,7 +115,7 @@ describe('ImportPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
     expect(await screen.findByText('already have this?')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Save 1 row' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved 1 expense and 0 income rows.')
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved 1 expense and 0 income rows. Left out of your totals: 1 moved between your own accounts.')
     expect(body(f.mock.calls[1][1])).toMatchObject({ save: true, skip_similar: true })
     await userEvent.click(screen.getByRole('button', { name: 'See where it went' }))
     expect(onDone).toHaveBeenCalled()
@@ -136,7 +137,7 @@ describe('ImportPage', () => {
 
   test('rows that do not fit the balance are pointed out', async () => {
     mockApi({
-      'POST /v1/statement/import': () => json({ imported_count: 2, skipped_count: 0, skipped: [], similar_count: 0, balance_check: { checked: 3, agree: 2, off: [1] },
+      'POST /v1/statement/import': () => json({ imported_count: 2, skipped_count: 0, skipped: [], similar_count: 0, corrected_by_balance_count: 1, balance_check: { checked: 3, agree: 2, off: [1] },
         transactions: [
           { date: '2026-01-05', narration: 'SPAR', category: 'Feeding & Groceries', amount_ngn: 900, tx_type: 'expense', bank: '' },
           { date: '2026-01-06', narration: 'BOLT', category: 'Transport & Fuel', amount_ngn: 3000, tx_type: 'expense', bank: '' },
@@ -145,6 +146,7 @@ describe('ImportPage', () => {
     render(<ImportPage canWrite />)
     await userEvent.upload(screen.getByLabelText('Statement file (PDF, Excel or CSV)'), new File(['x'], 's.csv', { type: 'text/csv' }))
     expect(await screen.findByText(/1 row doesn't fit the running balance/)).toBeInTheDocument()
+    expect(screen.getByText(/1 row was the wrong way round/)).toBeInTheDocument()
     expect(screen.getByText('check')).toBeInTheDocument()
   })
 
@@ -402,8 +404,37 @@ describe('FeedbackPage', () => {
   })
 })
 
+test('a browser is named in plain words', () => {
+  expect(deviceName('Mozilla/5.0 (Linux; Android 14; SM-A155F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36')).toBe('Chrome on Android')
+  expect(deviceName('')).toBe('Another program')
+})
+
 test('dates and months read like a person wrote them', () => {
   expect(formatDate('2026-12-05')).toBe('5 Dec 2026')
   expect(formatMonth('2026-12')).toBe('December 2026')
   expect(formatDate('')).toBe('')
+})
+
+describe('Dec 2026 revamp', () => {
+  test('the save message says what was left out of the totals', () => {
+    expect(linkedText({ moved_pairs: 2, reversed_pairs: 1 })).toBe(
+      ' Left out of your totals: 2 moved between your own accounts and 1 reversed by the bank.')
+    expect(linkedText({})).toBe('')
+  })
+
+  test('repeating charges and the tax year', async () => {
+    mockApi({
+      'GET /v1/recurring': () => json({ yearly_total_ngn: 180000, recurring: [
+        { merchant: 'DSTV', usual_ngn: 15000, latest_ngn: 19000, months: 4, price_rise_pct: 26.7 }] }),
+      'GET /v1/tax-year': () => json({
+        year: 2026, income_ngn: 5000000, rent_paid_ngn: 3000000, bank_charges_ngn: 2000,
+        estimate: { tax_ngn: 600000, rent_relief_ngn: 500000, chargeable_ngn: 4500000 },
+        return_due: '2027-03-31', days_to_due: 92, income_by_source: [{ source: 'Salary', total_ngn: 5000000 }],
+        note: 'An estimate from the money you have here.' }),
+    })
+    render(<InsightsPage />)
+    expect(await screen.findByText('Up 26.7%')).toBeInTheDocument()
+    expect(await screen.findByText('₦600,000.00')).toBeInTheDocument()
+    expect(screen.getByText(/due on 31 Mar 2027, in 92 days/)).toBeInTheDocument()
+  })
 })

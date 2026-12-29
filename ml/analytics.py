@@ -172,7 +172,9 @@ def forecast_category_spend(df: pd.DataFrame, horizon_months: int = 3) -> dict[s
     for cat in CATEGORIES:
         if cat not in monthly_pivot.columns:
             monthly_pivot[cat] = 0.0
-    monthly_pivot = monthly_pivot[CATEGORIES]
+    # Categories outside the ten (savings, betting, ajo, subscriptions) are forecast too.
+    cats = CATEGORIES + [c for c in monthly_pivot.columns if c not in CATEGORIES]
+    monthly_pivot = monthly_pivot[cats]
 
     months = list(monthly_pivot.index)
     # Nigerian festive seasonal index (December has ~1.14x organic spend bump)
@@ -196,7 +198,7 @@ def forecast_category_spend(df: pd.DataFrame, horizon_months: int = 3) -> dict[s
     preds_all: list[float] = []
     naive_preds_all: list[float] = []
 
-    for cat in CATEGORIES:
+    for cat in cats:
         raw_tr = train_pivot[cat].to_numpy(dtype=float)
         deseason_tr = np.array([v / seasonal_idx[m] for v, m in zip(raw_tr, train_months)])
         te_vals = test_pivot[cat].to_numpy(dtype=float)
@@ -221,7 +223,7 @@ def forecast_category_spend(df: pd.DataFrame, horizon_months: int = 3) -> dict[s
     category_forecasts: dict[str, list[dict[str, Any]]] = {}
     monthly_totals_forecast = {m: 0.0 for m in future_months}
 
-    for cat in CATEGORIES:
+    for cat in cats:
         raw_series = monthly_pivot[cat].to_numpy(dtype=float)
         deseason_series = np.array([v / seasonal_idx[m] for v, m in zip(raw_series, months)])
         fc_vals, res_std = _ets_forecast_series(deseason_series, horizon=horizon_months)

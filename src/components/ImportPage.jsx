@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { importAlerts, importStatement } from '../lib/api'
-import { formatDate, formatNGN } from '../lib/format'
+import { formatDate, formatNGN, linkedText } from '../lib/format'
 
 const BANKS = ['auto', 'GTBank', 'Access Bank', 'OPay', 'Kuda', 'Zenith Bank', 'UBA', 'First Bank', 'Moniepoint', 'PalmPay', 'Wema/ALAT']
 const MAP_FIELDS = [
@@ -56,6 +56,13 @@ function Preview({ data }) {
       </p>
       {data.imported_count === 0 && (
         <p className="hint">Nothing recognisable. Pick your bank above, or name its columns.</p>
+      )}
+      {data.corrected_by_balance_count > 0 && (
+        <p className="hint">
+          {plural(data.corrected_by_balance_count, 'row')} {data.corrected_by_balance_count === 1 ? 'was' : 'were'} the wrong way
+          round. The running balance on your statement shows which way the money went, so we turned{' '}
+          {data.corrected_by_balance_count === 1 ? 'it' : 'them'} round.
+        </p>
       )}
       {data.imported_count > 0 && <BalanceCheck check={data.balance_check} />}
       {data.skipped_count > 0 && (
@@ -299,6 +306,7 @@ export default function ImportPage({ canWrite, onSaved, onDone, start = 'file' }
             Saved {plural(result.saved_count, 'expense')} and {plural(result.income_saved_count, 'income row')}.
             {result.duplicate_count + result.income_duplicate_count > 0 &&
               ` ${result.duplicate_count + result.income_duplicate_count} were already saved, so they were left alone.`}
+            {linkedText(result)}
           </p>
           <div className="actions">
             {onDone && (

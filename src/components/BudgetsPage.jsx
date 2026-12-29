@@ -67,6 +67,8 @@ export default function BudgetsPage({ categories, canWrite }) {
                     {b.status === 'over'
                       ? `Over by ${formatNGN(-b.left_ngn)}`
                       : `${formatNGN(b.left_ngn)} left`}
+                    {b.ahead_of_pace &&
+                      ` · ${Math.round(b.used_pct)}% spent with ${Math.round(b.month_passed_pct)}% of the month gone`}
                   </span>
                   {canWrite && (
                     <button type="button" className="link" onClick={() => remove(b.category)}>

@@ -2,7 +2,7 @@
 # The web app at EXPENSE_DOMAIN, the API at EXPENSE_API_DOMAIN.
 {$EXPENSE_DOMAIN} {
 	encode zstd gzip
-	reverse_proxy web:80
+	reverse_proxy web:8080
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 }
 

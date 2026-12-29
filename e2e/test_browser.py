@@ -109,15 +109,23 @@ def test_sign_up_import_budget_and_settings(page):
     page.get_by_label("Tell us in your own words").fill("The month picker confused me")
     page.get_by_role("button", name="Send").click()
     page.get_by_text("Thank you. Your message has been saved").wait_for()
-    page.get_by_role("button", name="What we keep and how to delete it").click()
-    page.get_by_role("heading", name="What we don't keep").wait_for()
+    with page.expect_popup() as opened:
+        page.get_by_role("link", name="What we keep").click()
+    opened.value.get_by_role("heading", name="Privacy notice").wait_for()
+    assert no_sideways_scroll(opened.value)
+    opened.value.close()
+
+    # What repeats, and the year for the tax return.
+    page.get_by_role("link", name="Repeats and tax").click()
+    page.get_by_role("heading", name="Charges that repeat").wait_for()
+    page.get_by_text("The return for").wait_for()
     assert no_sideways_scroll(page)
-    page.get_by_role("button", name="Back to the app").click()
 
     # Settings and sign out.
     page.get_by_role("link", name="Settings").click()
     page.get_by_role("heading", name="Your account", exact=True).wait_for()
     assert no_sideways_scroll(page)
+    page.get_by_text("This one").wait_for()
     page.get_by_role("heading", name="Delete your account").wait_for()
     page.get_by_role("button", name="Sign out").click()
     page.get_by_role("heading", name="Sign in").wait_for()

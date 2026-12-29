@@ -136,8 +136,10 @@ export const sendFeedback = (kind, message, page = '') =>
   request('/v1/feedback', { method: 'POST', body: { kind, message, page } })
 export const listFeedback = () => request('/v1/admin/feedback')
 export const closeFeedback = (id, done) => request(`/v1/admin/feedback/${enc(id)}`, { method: 'POST', body: { done } })
-export const importCsv = (csvText, { save = false, bankHint = 'auto', mapping = null } = {}) =>
-  request('/v1/csv/import', { method: 'POST', body: { csv_text: csvText, save, bank_hint: bankHint, mapping } })
+// A row paired as moved between your own accounts, or as a reversal: count it again.
+export const keepCounting = (id) => request(`/v1/links/${enc(id)}/keep`, { method: 'POST' })
+export const getRecurring = () => request('/v1/recurring')
+export const getTaxYear = (year, deductionsNgn = 0) => request(`/v1/tax-year${qs({ year, deductions_ngn: deductionsNgn || undefined })}`)
 
 // Learning
 export const listRules = () => request('/v1/rules')
@@ -205,8 +207,27 @@ export const deleteAccount = (password) =>
 
 // Billing
 export const getBilling = (ws) => request(`/v1/workspaces/${enc(ws)}/billing`)
-export const startCheckout = (ws, plan) =>
-  request(`/v1/workspaces/${enc(ws)}/billing/checkout`, { method: 'POST', body: { plan } })
+export const startCheckout = (ws, plan, months = 1) =>
+  request(`/v1/workspaces/${enc(ws)}/billing/checkout`, { method: 'POST', body: { plan, months } })
+
+// Where you're signed in
+export const listSessions = () => request('/v1/me/sessions')
+export const endSession = (id) => request(`/v1/me/sessions/${enc(id)}`, { method: 'DELETE' })
+export const endOtherSessions = () => request('/v1/me/sessions/end-others', { method: 'POST' })
+
+// The activity log as CSV (owners only).
+export async function downloadAuditCsv(ws) {
+  const res = await fetch(`${API_BASE}/v1/workspaces/${enc(ws)}/audit.csv`, { headers: authHeaders() })
+  if (!res.ok) throw new ApiError(res.status, `Download failed (${res.status})`)
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `activity-${ws}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 export const verifyPayment = (ws, reference) =>
   request(`/v1/workspaces/${enc(ws)}/billing/verify`, { method: 'POST', body: { reference } })
 

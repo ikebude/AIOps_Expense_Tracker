@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import re
+import time
 from pathlib import Path
 
 from ml import api
@@ -128,3 +129,23 @@ def test_big_uploads_are_refused_before_they_are_read(make_client):
     c = make_client()
     h = signup(c)
     assert send(c, h, b"0" * 6_100_000).status_code in (413, 422)
+
+
+def test_leaving_removes_the_address_everywhere_and_old_activity_goes(make_client) -> None:
+    from ml.auth import get_control_plane
+
+    c = make_client()
+    signed = c.post("/v1/auth/signup", json={"email": "leaving@example.com", "password": "correct horse battery"}).json()
+    h = {"Authorization": f"Bearer {signed['token']}"}
+    control = get_control_plane()
+    with control._conn() as conn:
+        conn.execute("INSERT INTO audit_log (at, action, detail) VALUES (?, 'member.invite', 'leaving@example.com as viewer')",
+                     (time.time(),))
+        conn.execute("INSERT INTO audit_log (at, action) VALUES (1, 'user.login')")
+    assert control.forget_old_activity() == 1
+    gone = c.post("/v1/me/delete", json={"password": "correct horse battery", "confirm": "DELETE"}, headers=h)
+    assert gone.status_code == 200
+    with control._conn() as conn:
+        kept = [r["detail"] for r in conn.execute("SELECT detail FROM audit_log WHERE action = 'member.invite'")]
+        assert kept == ["a deleted account as viewer"]
+        assert conn.execute("SELECT COUNT(*) FROM outbox WHERE to_email = 'leaving@example.com'").fetchone()[0] == 0

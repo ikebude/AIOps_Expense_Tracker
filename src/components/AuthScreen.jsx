@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  API_BASE,
   acceptInvite,
   confirmEmail,
   confirmPasswordReset,
@@ -22,7 +23,7 @@ const clearLink = () => {
   }
 }
 
-export default function AuthScreen({ onSignedIn, onPrivacy }) {
+export default function AuthScreen({ onSignedIn }) {
   const [link] = useState(readLink)
   const [mode, setMode] = useState(link?.kind === 'reset' ? 'reset' : link?.kind === 'invite' ? 'invite' : 'signin')
   const [email, setEmail] = useState('')
@@ -133,9 +134,8 @@ export default function AuthScreen({ onSignedIn, onPrivacy }) {
         {mode === 'signup' && (
           <p className="hint">
             The app never asks for your bank login, card or PIN.{' '}
-            <button type="button" className="link" onClick={onPrivacy}>
-              What we keep and how to delete it
-            </button>
+            By creating an account you accept the <a href={`${API_BASE}/legal/terms`} target="_blank" rel="noreferrer">terms</a>. See{' '}
+            <a href={`${API_BASE}/legal/privacy`} target="_blank" rel="noreferrer">what we keep and how to delete it</a>.
           </p>
         )}
         {error && (

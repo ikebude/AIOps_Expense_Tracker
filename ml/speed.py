@@ -57,7 +57,7 @@ def run() -> dict[str, dict[str, float]]:
     api.reset_state()
     results: dict[str, dict[str, float]] = {}
     with TestClient(api.app) as c:
-        j = c.post("/v1/auth/signup", json={"email": "speed@example.com", "password": "speed check password"}).json()
+        j = c.post("/v1/auth/signup", json={"email": "speed@example.com", "password": "timing run passphrase 1"}).json()
         h = {"Authorization": f"Bearer {j['token']}", "X-Workspace-Id": j["workspaces"][0]["id"]}
 
         t = time.perf_counter()
