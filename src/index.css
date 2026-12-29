@@ -8,6 +8,7 @@
   --accent: #0a0a0a;
   --accent-2: #404040;
   --danger: #b91c1c;
+  --good: #15803d;
   --on-accent: #ffffff;
   --on-accent-2: #ffffff;
   --on-danger: #ffffff;
@@ -23,6 +24,7 @@
     --accent: #f5f5f5;
     --accent-2: #d4d4d4;
     --danger: #f87171;
+    --good: #4ade80;
     --on-accent: #0a0a0a;
     --on-accent-2: #0a0a0a;
     --on-danger: #0a0a0a;
@@ -37,6 +39,7 @@
   --accent: #f5f5f5;
   --accent-2: #d4d4d4;
   --danger: #f87171;
+  --good: #4ade80;
   --on-accent: #0a0a0a;
   --on-accent-2: #0a0a0a;
   --on-danger: #0a0a0a;

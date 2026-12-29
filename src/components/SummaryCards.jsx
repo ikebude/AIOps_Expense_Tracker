@@ -1,4 +1,4 @@
-import { formatNGN } from '../lib/format'
+import { formatMonth, formatNGN } from '../lib/format'
 
 export default function SummaryCards({ summary, month, onMonth }) {
   const top = summary.by_category.slice(0, 3)
@@ -12,7 +12,7 @@ export default function SummaryCards({ summary, month, onMonth }) {
           <select value={month ?? summary.month ?? ''} onChange={(e) => onMonth(e.target.value)}>
             {summary.available_months.map((m) => (
               <option key={m} value={m}>
-                {m}
+                {formatMonth(m)}
               </option>
             ))}
           </select>
@@ -40,10 +40,10 @@ export default function SummaryCards({ summary, month, onMonth }) {
           </>
         )}
         <div>
-          <p className="stat-label">Vs previous month</p>
+          <p className="stat-label">Against the month before</p>
           <p className="stat-value">
             {change === null || change === undefined
-              ? 'n/a'
+              ? 'Nothing yet'
               : `${change > 0 ? '▲' : change < 0 ? '▼' : '='} ${Math.abs(change).toFixed(1)}%`}
           </p>
         </div>

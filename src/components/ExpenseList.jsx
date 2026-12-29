@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { changeCategory, deleteExpense } from '../lib/api'
-import { formatNGN } from '../lib/format'
+import { formatDate, formatNGN } from '../lib/format'
 
 function Anomaly({ a }) {
   if (!a?.flag) return null
@@ -53,6 +53,7 @@ function Category({ e, categories, canWrite, onChanged, onError }) {
 export default function ExpenseList({ items, total, onLoadMore, categories, canWrite, onChanged, onDeleted }) {
   const [error, setError] = useState('')
   const remove = async (e) => {
+    if (!window.confirm(`Delete ${e.merchant || e.narration}, ${formatNGN(e.amount_ngn)}?`)) return
     try {
       await deleteExpense(e.id)
       onDeleted?.(e.id)
@@ -72,7 +73,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
   return (
     <section className="card" aria-labelledby="list-h">
       <h2 id="list-h">Expenses</h2>
-      {canWrite && <p className="hint">Change a category to teach the app how you sort that merchant.</p>}
+      {canWrite && <p className="hint">The app chose every category marked “auto”. Change one that is wrong and it remembers next time.</p>}
       {error && (
         <p className="field-err" role="alert">
           {error}
@@ -82,7 +83,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
         {items.map((e) => (
           <li key={e.id}>
             <div className="row-top">
-              <span>{e.date}</span>
+              <span>{formatDate(e.date)}</span>
               <strong>{formatNGN(e.amount_ngn)}</strong>
             </div>
             <div>{e.merchant || e.narration}</div>
@@ -100,7 +101,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
         <thead>
           <tr>
             <th scope="col">Date</th>
-            <th scope="col">Merchant / narration</th>
+            <th scope="col">What it was</th>
             <th scope="col">Category</th>
             <th scope="col" className="num">Amount</th>
             {canWrite && <th scope="col"><span className="sr-only">Actions</span></th>}
@@ -109,7 +110,7 @@ export default function ExpenseList({ items, total, onLoadMore, categories, canW
         <tbody>
           {items.map((e) => (
             <tr key={e.id}>
-              <td>{e.date}</td>
+              <td>{formatDate(e.date)}</td>
               <td>
                 {e.merchant || e.narration}
                 <Anomaly a={e.anomaly} />

@@ -13,3 +13,6 @@ Patterns to avoid repeating (CLAUDE.md "Self-Improvement Loop").
 - Look at the real UI at 390 px, not just the tests: the forecast was correct but 6,500 px down.
 
 - 2026-12-22: Removing a silent fallback (today's date for a missing date) exposed tests and a header ("Trans Date") that only passed because of it. When a default hides bad input, remove it and let the suite show what leaned on it.
+
+- 2026-12-29: Ask what file a real user would be holding before building an importer. The app took CSV; Nigerian banks mostly hand out PDF and Excel, so the first step of the product failed for most people while every test passed.
+- 2026-12-29: Look at tables at phone width with long text in them. A four-column preview passed the "no sideways scroll" check by breaking words letter by letter.

@@ -24,21 +24,34 @@ Switch between workspaces with the picker at the top.
 
 ## 2. Add expenses
 
-**From a bank statement (fastest).** Go to **Import**, choose your statement's CSV file and look at
-the preview. Then choose **Save**. Rows you've already saved are skipped, so importing the same
-statement twice is safe. Money coming in (salary, transfers to you) goes to **Income**.
+**From a bank statement (fastest).** Download your statement from your bank's app as PDF, Excel or CSV.
+Go to **Import**, choose the file and look at the rows it found. Then choose **Save**. Rows you've
+already saved are skipped, so importing the same statement twice is safe. Money coming in (salary,
+transfers to you) goes to **Income**.
 
-The app reads exports from GTBank, Access Bank, OPay, Kuda, Zenith Bank, UBA, First Bank, Moniepoint,
-PalmPay and Wema/ALAT, and most other layouts. If it can't tell the columns apart, it asks you which
-column is the date, the description and the amount. Rows without a date are listed and left out, so
-nothing is saved with a made-up date. A file can hold up to 5,000 rows.
+- **A locked PDF:** the app asks for the password your bank gave you.
+- **The balance check:** if your statement has a running balance, the app checks its amounts against it
+  and marks any row that doesn't fit. Look at those before you save.
+- **Columns it can't tell apart:** choose **My bank uses different column names** and type them.
+- **Rows without a date** are listed and left out, so nothing is saved with a made-up date.
+- **What it can't read:** a photo or scan of a statement, and old Excel files ending in .xls (open one
+  and save it as .xlsx). A file can be up to 6 MB, 120 pages and 5,000 rows.
 
-Your statement file is never stored. The app reads it, keeps the rows you save, and throws the file away.
+PDF reading is new and was built on made-up statements in the layouts Nigerian banks use. If yours
+isn't read properly, tell us the bank under **Feedback**; please don't send the statement itself.
+
+Your statement file and its password are never stored. The app reads the file, keeps the rows you save,
+and throws the rest away.
+
+**From bank alerts.** On **Import**, choose **Bank alerts** and paste the debit and credit messages your
+bank sends, as many as you like. An alert that shows no date is left out unless you pick a date for it.
+When you import the statement later, rows that match the date and amount of an alert you saved are
+marked, and left out unless you say otherwise.
 
 **By hand.** On **Overview**, fill in the date, what it was and the amount. Leave the category empty
 and the app picks one.
 
-**From a receipt.** Paste the receipt's text into **Receipt text** on Overview and the app fills in the
+**From a receipt.** Paste the words of the receipt under **Got a receipt?** on Overview and the app fills in the
 form for you to check.
 
 ## 3. Categories, corrections and rules
@@ -49,8 +62,8 @@ Equipment & Repairs, Miscellaneous.
 
 - **Correct one:** change its category in the list. The app remembers that merchant from then on.
 - **Make a rule:** on **Rules**, say "anything mentioning BOLT is Transport & Fuel". Rules always win.
-- **Your own model:** after 20 corrections, the app trains a model just for your workspace. **Rules**
-  shows how it compares with the shared model on your most recent corrections.
+- **It learns your habits:** after 20 changes, the app starts sorting the way you do. **Rules** shows how
+  often it is right.
 
 Expenses that are much larger than usual for their category are marked as unusual, so mistakes and
 surprises stand out.
@@ -63,6 +76,9 @@ surprises stand out.
 - **Monthly summary:** on the 1st, owners and members get an email with last month's spending, income,
   the biggest categories and any budgets that ran over. Turn it off in **Settings**.
 - **Export:** download a month (or everything) as CSV or Excel from Overview.
+
+- **What's coming:** after 3 finished months, Overview shows what the next months may cost. It is a rough
+  guide, and it says how far off it has been.
 
 ## 5. Plans and paying
 
@@ -91,5 +107,5 @@ again after 3 days; nothing is deleted.
 ## 7. Help
 
 - **Forgot your password?** Choose **Forgot password** on the sign-in screen.
-- **An import looks wrong?** Pick your bank by name instead of "auto", or name the columns yourself.
-- **Something else?** Email the address on the app's sign-in page.
+- **An import looks wrong?** Pick your bank by name, or name the columns yourself.
+- **Something broke, or confused you?** Choose **Feedback** and say what happened in your own words.

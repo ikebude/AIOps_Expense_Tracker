@@ -144,7 +144,7 @@
         "amount_ngn": 5576.52,
         "category_median_ngn": 259.7,
         "z_mad": 100.566,
-        "anomaly_reason": "\u20a65,577 is 21.5x category median (\u20a6260) in 'POS & Bank Charges' (z_mad=100.57)"
+        "anomaly_reason": "\u20a65,577 is about 21.5 times your usual POS & Bank Charges payment of \u20a6260"
       },
       {
         "tx_id": "NGN-0174",
@@ -154,7 +154,7 @@
         "amount_ngn": 4983.69,
         "category_median_ngn": 259.7,
         "z_mad": 89.353,
-        "anomaly_reason": "\u20a64,984 is 19.2x category median (\u20a6260) in 'POS & Bank Charges' (z_mad=89.35)"
+        "anomaly_reason": "\u20a64,984 is about 19.2 times your usual POS & Bank Charges payment of \u20a6260"
       },
       {
         "tx_id": "NGN-0014",
@@ -164,7 +164,7 @@
         "amount_ngn": 4971.44,
         "category_median_ngn": 259.7,
         "z_mad": 89.121,
-        "anomaly_reason": "\u20a64,971 is 19.1x category median (\u20a6260) in 'POS & Bank Charges' (z_mad=89.12)"
+        "anomaly_reason": "\u20a64,971 is about 19.1 times your usual POS & Bank Charges payment of \u20a6260"
       },
       {
         "tx_id": "NGN-0256",
@@ -174,7 +174,7 @@
         "amount_ngn": 138902.64,
         "category_median_ngn": 13980.16,
         "z_mad": 45.984,
-        "anomaly_reason": "\u20a6138,903 is 9.9x category median (\u20a613,980) in 'Feeding & Groceries' (z_mad=45.98)"
+        "anomaly_reason": "\u20a6138,903 is about 9.9 times your usual Feeding & Groceries payment of \u20a613,980"
       },
       {
         "tx_id": "NGN-0531",
@@ -184,7 +184,7 @@
         "amount_ngn": 133325.55,
         "category_median_ngn": 13980.16,
         "z_mad": 43.931,
-        "anomaly_reason": "\u20a6133,326 is 9.5x category median (\u20a613,980) in 'Feeding & Groceries' (z_mad=43.93)"
+        "anomaly_reason": "\u20a6133,326 is about 9.5 times your usual Feeding & Groceries payment of \u20a613,980"
       }
     ]
   },

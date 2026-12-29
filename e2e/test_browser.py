@@ -7,6 +7,7 @@ CI starts the API on :8000 and the built web app on :4173, then runs:
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from pathlib import Path
 
@@ -29,6 +30,10 @@ def page(request):
         browser.close()
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from tests.make_statements import ruled  # noqa: E402
+
+
 def no_sideways_scroll(page) -> bool:
     return page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
 
@@ -44,20 +49,36 @@ def test_sign_up_import_budget_and_settings(page):
     assert no_sideways_scroll(page)
 
     # Add an expense.
-    page.get_by_label("Narration").fill("POS SPAR LEKKI")
+    page.get_by_label("What for").fill("POS SPAR LEKKI")
     page.get_by_label("Amount (₦)").fill("2500")
     page.get_by_role("button", name="Add expense").click()
     page.get_by_text("Expense added").wait_for()
 
     # Import a statement and save it twice: the second save adds nothing.
     page.get_by_role("link", name="Import").click()
-    page.get_by_label("Statement file (CSV)").set_input_files(str(STATEMENT))
-    page.get_by_role("button", name="Preview").click()
+    page.get_by_label("Statement file (PDF, Excel or CSV)").set_input_files(str(STATEMENT))
     page.get_by_text("Found 3 rows from GTBank").wait_for()
     page.get_by_role("button", name="Save 3 rows").click()
-    page.get_by_text("Saved 2 expenses and 1 income rows").wait_for()
+    page.get_by_text("Saved 2 expenses and 1 income row").wait_for()
+    page.get_by_role("button", name="Bring in more").click()
+    page.get_by_label("Statement file (PDF, Excel or CSV)").set_input_files(str(STATEMENT))
     page.get_by_role("button", name="Save 3 rows").click()
     page.get_by_text("were already saved").wait_for()
+
+    # A PDF, then an alert for one of its payments: the alert is recognised, not counted twice.
+    page.get_by_role("button", name="Bring in more").click()
+    page.get_by_label("Statement file (PDF, Excel or CSV)").set_input_files(
+        {"name": "opay.pdf", "mimeType": "application/pdf", "buffer": ruled()}
+    )
+    page.get_by_text("The amounts add up to the running balance").wait_for()
+    page.get_by_role("button", name="Save 9 rows").click()
+    page.get_by_role("button", name="Bring in more").click()
+    page.get_by_role("button", name="Bank alerts").click()
+    page.get_by_label("Paste your bank alerts").fill(
+        "Acct: ***4321\nAmt: NGN15,000.00 DR\nDesc: EKEDC\nDate: 12-NOV-2026\nAvail Bal: NGN9,000.00"
+    )
+    page.get_by_role("button", name="Preview").click()
+    page.get_by_text("already have this?").wait_for()
     assert no_sideways_scroll(page)
 
     # Budget.
@@ -73,6 +94,16 @@ def test_sign_up_import_budget_and_settings(page):
     page.get_by_label("Category").select_option("Transport & Fuel")
     page.get_by_role("button", name="Save rule").click()
     page.get_by_text("BOLT", exact=True).wait_for()
+
+    # Feedback, and the privacy page from the footer.
+    page.get_by_role("link", name="Feedback").click()
+    page.get_by_label("Tell us in your own words").fill("The month picker confused me")
+    page.get_by_role("button", name="Send").click()
+    page.get_by_text("Thank you. Your message has been saved").wait_for()
+    page.get_by_role("button", name="What we keep and how to delete it").click()
+    page.get_by_role("heading", name="What we don't keep").wait_for()
+    assert no_sideways_scroll(page)
+    page.get_by_role("button", name="Back to the app").click()
 
     # Settings and sign out.
     page.get_by_role("link", name="Settings").click()

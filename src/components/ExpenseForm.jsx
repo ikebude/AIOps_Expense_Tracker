@@ -47,9 +47,9 @@ export default function ExpenseForm({ categories, prefill, onCreated }) {
     e.preventDefault()
     const errs = {}
     const amount = parseAmount(form.amount)
-    if (!form.narration.trim()) errs.narration = 'Narration is required'
+    if (!form.narration.trim()) errs.narration = 'Say what it was for'
     if (amount === null) errs.amount = 'Enter an amount greater than zero'
-    if (!form.date) errs.date = 'Date is required'
+    if (!form.date) errs.date = 'Pick a date'
     setErrors(errs)
     if (Object.keys(errs).length) return
     setBusy(true)
@@ -94,11 +94,11 @@ export default function ExpenseForm({ categories, prefill, onCreated }) {
         {errors.date && <small id="date-err" className="field-err">{errors.date}</small>}
       </label>
       <label className="field">
-        <span>Merchant</span>
+        <span>Paid to (optional)</span>
         <input value={form.merchant} onChange={set('merchant')} maxLength={120} />
       </label>
       <label className="field">
-        <span>Narration</span>
+        <span>What for</span>
         <input value={form.narration} onChange={set('narration')} onBlur={onNarrationBlur} maxLength={500} required {...err('narration')} />
         {errors.narration && <small id="narration-err" className="field-err">{errors.narration}</small>}
       </label>
@@ -110,7 +110,7 @@ export default function ExpenseForm({ categories, prefill, onCreated }) {
       <label className="field">
         <span>Category</span>
         <select value={form.category} onChange={set('category')}>
-          <option value="">Auto-categorise</option>
+          <option value="">Let the app choose</option>
           {categories.map((c) => (
             <option key={c} value={c}>
               {c}
@@ -119,15 +119,14 @@ export default function ExpenseForm({ categories, prefill, onCreated }) {
         </select>
       </label>
       <label className="field">
-        <span>Tag or project (optional)</span>
+        <span>Project or label (optional)</span>
         <input value={form.tag} onChange={set('tag')} maxLength={40} />
       </label>
       {suggestion && (
         <p className="suggestion">
-          Suggested: {suggestion.category}
-          {typeof suggestion.confidence === 'number' && ` (${Math.round(suggestion.confidence * 100)}% confidence, ${suggestion.source})`}{' '}
+          Suggested: {suggestion.category}{' '}
           <button type="button" onClick={() => setForm((f) => ({ ...f, category: suggestion.category }))}>
-            Use suggestion
+            Use it
           </button>
         </p>
       )}

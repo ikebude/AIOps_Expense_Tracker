@@ -54,9 +54,9 @@ function authHeaders() {
   return headers
 }
 
-async function request(path, { method = 'GET', body, signal } = {}) {
+async function request(path, { method = 'GET', body, signal, wait = 10_000 } = {}) {
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 10_000)
+  const timer = setTimeout(() => ctrl.abort(), wait)
   if (signal) signal.addEventListener('abort', () => ctrl.abort())
   const headers = { 'Content-Type': 'application/json', ...authHeaders() }
   let res
@@ -68,7 +68,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
       signal: ctrl.signal,
     })
   } catch {
-    throw new ApiError(0, `Cannot reach the API at ${API_BASE}`)
+    throw new ApiError(0, "Can't reach the server. Check your connection and try again.")
   } finally {
     clearTimeout(timer)
   }
@@ -111,6 +111,7 @@ export const getMe = () => request('/v1/me')
 export const requestPasswordReset = (email) => request('/v1/auth/password-reset', { method: 'POST', body: { email } })
 export const confirmPasswordReset = (token, password) =>
   request('/v1/auth/password-reset/confirm', { method: 'POST', body: { token, password } })
+export const requestEmailCheck = () => request('/v1/auth/verify-email', { method: 'POST' })
 export const confirmEmail = (token) => request('/v1/auth/verify-email/confirm', { method: 'POST', body: { token } })
 export const acceptInvite = (token, password) =>
   request('/v1/invites/accept', { method: 'POST', body: { token, password: password || null } })
@@ -121,6 +122,20 @@ export const createWorkspace = (name, kind = 'business') =>
 export const changeCategory = (id, category) =>
   request(`/v1/expenses/${enc(id)}`, { method: 'PATCH', body: { category } })
 export const deleteExpense = (id) => request(`/v1/expenses/${enc(id)}`, { method: 'DELETE' })
+// Reading a long PDF takes longer than anything else the app does.
+const READ_WAIT = 60_000
+export const importStatement = (fileBase64, { save = false, password = '', bankHint = 'auto', mapping = null, skipSimilar = false } = {}) =>
+  request('/v1/statement/import', {
+    method: 'POST',
+    wait: READ_WAIT,
+    body: { file_base64: fileBase64, password, bank_hint: bankHint, mapping, save, skip_similar: skipSimilar },
+  })
+export const importAlerts = (text, { save = false, defaultDate = '', skipSimilar = true } = {}) =>
+  request('/v1/alerts/import', { method: 'POST', body: { text, default_date: defaultDate, save, skip_similar: skipSimilar } })
+export const sendFeedback = (kind, message, page = '') =>
+  request('/v1/feedback', { method: 'POST', body: { kind, message, page } })
+export const listFeedback = () => request('/v1/admin/feedback')
+export const closeFeedback = (id, done) => request(`/v1/admin/feedback/${enc(id)}`, { method: 'POST', body: { done } })
 export const importCsv = (csvText, { save = false, bankHint = 'auto', mapping = null } = {}) =>
   request('/v1/csv/import', { method: 'POST', body: { csv_text: csvText, save, bank_hint: bankHint, mapping } })
 

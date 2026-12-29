@@ -84,7 +84,7 @@ export default function BillingPage({ isOwner }) {
               <Usage label="Expenses added this month" used={data.usage.expenses} limit={data.plan.expenses_per_month} />
               <Usage label="People" used={data.usage.people} limit={data.plan.people} />
             </ul>
-            {!data.enforced && <p className="hint">Limits are shown but not applied on this server yet.</p>}
+            {!data.enforced && <p className="hint">Nobody is charged or stopped while the app is being tested.</p>}
           </>
         )}
         {msg.error && (
@@ -105,7 +105,7 @@ export default function BillingPage({ isOwner }) {
                 <span>
                   <strong>{p.name}</strong>
                   <br />
-                  {p.price_ngn ? `${formatNGN(p.price_ngn)} a month` : 'Free'} · {p.expenses_per_month.toLocaleString()} expenses a
+                  {p.price_ngn ? `₦${p.price_ngn.toLocaleString()} a month` : 'Free'} · {p.expenses_per_month.toLocaleString()} expenses a
                   month · {p.people} {p.people === 1 ? 'person' : 'people'}
                 </span>
                 {p.code === data.plan.code ? (
@@ -125,7 +125,7 @@ export default function BillingPage({ isOwner }) {
           <p className="hint">
             {data.payments_enabled
               ? 'You pay on Paystack. Each payment adds 30 days; paying early adds to the days you have left.'
-              : "Payments aren't set up on this server yet."}
+              : "You can't pay yet: everything is free while the app is being tested."}
             {!isOwner && ' Only an owner of this workspace can pay.'}
           </p>
           {isOwner && data.payments?.length > 0 && (

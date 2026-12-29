@@ -252,6 +252,39 @@ def count_new_fingerprints(ws: str, fingerprints: list[str]) -> int:
     return len(set(fingerprints) - seen)
 
 
+def find_similar(ws: str, rows: list[dict[str, Any]], fingerprints: list[str]) -> set[int]:
+    """Positions of rows whose date and amount match something saved from another source.
+
+    The same payment can arrive as an alert today and in a statement next month, worded differently.
+    Each saved row accounts for one new row, so two real ₦500 payments on a day aren't both held back."""
+    if not rows:
+        return set()
+    dates = sorted({r["date"] for r in rows})
+    out: set[int] = set()
+    with connect() as c:
+        for table, kind in (("expenses", "expense"), ("income", "income")):
+            saved: dict[tuple[str, int], int] = {}
+            known: set[str] = set()
+            for r in c.execute(
+                f"SELECT date, amount_kobo, fingerprint FROM {table} WHERE workspace_id = ? AND date BETWEEN ? AND ?",
+                (ws, dates[0], dates[-1]),
+            ):
+                key = (r["date"], r["amount_kobo"])
+                saved[key] = saved.get(key, 0) + 1
+                if r["fingerprint"]:
+                    known.add(r["fingerprint"])
+            mine = [i for i, r in enumerate(rows) if r["tx_type"] == kind]
+            for i in mine:  # already saved from this same source: handled by its fingerprint
+                if fingerprints[i] in known:
+                    saved[(rows[i]["date"], to_kobo(rows[i]["amount_ngn"]))] -= 1
+            for i in mine:
+                key = (rows[i]["date"], to_kobo(rows[i]["amount_ngn"]))
+                if fingerprints[i] not in known and saved.get(key, 0) > 0:
+                    saved[key] -= 1
+                    out.add(i)
+    return out
+
+
 def seed_rows(ws: str, rows: list[dict[str, Any]]) -> None:
     """Bulk insert dataset rows as category_source='seed' (only into an empty table)."""
     created = now_iso()

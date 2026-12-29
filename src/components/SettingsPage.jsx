@@ -12,6 +12,7 @@ import {
   listInvites,
   listMembers,
   removeMember,
+  requestEmailCheck,
   revokeApiKey,
   setSummaryEmails,
 } from '../lib/api'
@@ -231,6 +232,25 @@ function DeleteAccount({ onDeleted }) {
   )
 }
 
+function EmailCheck() {
+  const [msg, setMsg] = useState('Not confirmed yet. Open the link we emailed you, so password resets and receipts reach you.')
+  const send = async () => {
+    try {
+      setMsg((await requestEmailCheck()).detail)
+    } catch (e) {
+      setMsg(e.message)
+    }
+  }
+  return (
+    <p className="hint" aria-live="polite">
+      {msg}{' '}
+      <button type="button" className="link" onClick={send}>
+        Send the link again
+      </button>
+    </p>
+  )
+}
+
 function Account({ me, onWorkspaceCreated }) {
   const [pw, setPw] = useState({ current: '', next: '' })
   const [emails, setEmails] = useState(me.summary_emails !== false)
@@ -240,6 +260,7 @@ function Account({ me, onWorkspaceCreated }) {
     <section className="card" aria-labelledby="account-h">
       <h2 id="account-h">Your account</h2>
       <p className="hint">{me.email}</p>
+      {me.email_verified === false && <EmailCheck />}
       <label className="check">
         <input
           type="checkbox"

@@ -128,6 +128,15 @@ CREATE TABLE IF NOT EXISTS outbox (
     sent_at REAL,
     last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    page TEXT,
+    done_at REAL
+);
 CREATE TABLE IF NOT EXISTS subscriptions (
     workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
     plan TEXT NOT NULL,
@@ -344,6 +353,28 @@ class ControlPlane:
         sql += " ORDER BY id DESC LIMIT ?"
         with self._conn() as conn:
             return [dict(r) for r in conn.execute(sql, params + (int(limit),))]
+
+    # ---- feedback from testers -----------------------------------------------------------
+    def add_feedback(self, user: User, kind: str, message: str, page: str = "") -> None:
+        message = message.strip()[:4000]
+        if not message:
+            raise AccountError("Write a few words first", 422)
+        with self._conn() as conn:
+            conn.execute("INSERT INTO feedback (at, user_id, kind, message, page) VALUES (?, ?, ?, ?, ?)",
+                         (time.time(), user.id, kind, message, page.strip()[:80]))
+
+    def list_feedback(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT f.id, f.at, f.kind, f.message, f.page, f.done_at, u.email FROM feedback f "
+                "LEFT JOIN users u ON u.id = f.user_id ORDER BY f.done_at IS NOT NULL, f.id DESC LIMIT ?", (int(limit),))]
+
+    def close_feedback(self, feedback_id: int, done: bool) -> None:
+        with self._conn() as conn:
+            cur = conn.execute("UPDATE feedback SET done_at = ? WHERE id = ?",
+                               (time.time() if done else None, int(feedback_id)))
+            if cur.rowcount == 0:
+                raise AccountError("That feedback is not here any more", 404)
 
     # ---- users and sessions --------------------------------------------------------------
     def signup(self, email: str, password: str, workspace_name: str = "Personal") -> tuple[User, Workspace]:

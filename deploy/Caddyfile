@@ -8,9 +8,9 @@
 
 {$EXPENSE_API_DOMAIN} {
 	encode zstd gzip
-	# Statements are at most about 2 MB and receipt photos about 7 MB; refuse anything bigger here.
+	# A 6 MB statement is about 8 MB once encoded for sending; refuse anything bigger here.
 	request_body {
-		max_size 8MB
+		max_size 9MB
 	}
 	reverse_proxy api:8000
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"

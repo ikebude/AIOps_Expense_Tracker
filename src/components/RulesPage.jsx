@@ -41,7 +41,7 @@ export default function RulesPage({ categories, canWrite, isOwner }) {
   const retrain = async () => {
     try {
       const r = await retrainLearning()
-      setMsg({ error: '', ok: `Your model is rebuilt from ${r.corrections_used} corrections` })
+      setMsg({ error: '', ok: `Learned from ${r.corrections_used} changes` })
       learning.reload()
     } catch (err) {
       setMsg({ error: err.message, ok: '' })
@@ -115,7 +115,7 @@ export default function RulesPage({ categories, canWrite, isOwner }) {
           <>
             <div className="stats">
               <div>
-                <p className="stat-label">Your corrections</p>
+                <p className="stat-label">Categories you changed</p>
                 <p className="stat-value">{l.corrections}</p>
               </div>
               <div>
@@ -123,27 +123,27 @@ export default function RulesPage({ categories, canWrite, isOwner }) {
                 <p className="stat-value">{l.rules}</p>
               </div>
               <div>
-                <p className="stat-label">Own model</p>
+                <p className="stat-label">Learned your habits</p>
                 <p className="stat-value">{l.own_model ? 'Yes' : 'Not yet'}</p>
               </div>
             </div>
             {!l.own_model && (
               <p className="hint">
-                Change a category on any expense to teach the app. After {l.own_model_after} changes your workspace gets its own model.
+                Change a category on any expense to teach the app. After {l.own_model_after} changes it learns to sort the way you do.
               </p>
             )}
             {l.accuracy.available ? (
               <p>
-                On your newest {l.accuracy.held_out} corrections, which it hadn't seen, your learning got{' '}
-                <strong>{pct(l.accuracy.with_your_learning)}</strong> right; the shared model alone got{' '}
+                On your newest {l.accuracy.held_out} corrections, which it hadn't seen, it got{' '}
+                <strong>{pct(l.accuracy.with_your_learning)}</strong> right. Without your changes it would have got{' '}
                 <strong>{pct(l.accuracy.shared_model_only)}</strong>.
               </p>
             ) : (
-              <p className="hint">Accuracy shows after {l.accuracy.needed} corrections.</p>
+              <p className="hint">How often it is right shows here after {l.accuracy.needed} changes.</p>
             )}
             {isOwner && l.corrections >= l.own_model_after && (
               <button type="button" onClick={retrain}>
-                Rebuild my model now
+                Learn from my changes now
               </button>
             )}
           </>

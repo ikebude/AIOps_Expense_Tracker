@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { addIncome, deleteIncome, listIncome } from '../lib/api'
-import { formatNGN, parseAmount } from '../lib/format'
+import { formatDate, formatNGN, parseAmount } from '../lib/format'
 import { useAsync } from '../lib/useAsync'
 import { EmptyState, ErrorState, Skeleton } from './StatusStates'
 
@@ -30,6 +30,7 @@ export default function IncomePage({ canWrite }) {
   }
 
   const remove = async (id) => {
+    if (!window.confirm('Delete this income?')) return
     try {
       await deleteIncome(id)
       reload()
@@ -79,11 +80,11 @@ export default function IncomePage({ canWrite }) {
             {data.items.map((i) => (
               <li key={i.id}>
                 <div className="row-top">
-                  <span>{i.date}</span>
+                  <span>{formatDate(i.date)}</span>
                   <strong>+{formatNGN(i.amount_ngn)}</strong>
                 </div>
                 <div>{i.source || i.narration}</div>
-                {i.source && <div className="meta">{i.narration}</div>}
+                {i.source && i.source.toUpperCase() !== i.narration.toUpperCase() && <div className="meta">{i.narration}</div>}
                 {canWrite && (
                   <button type="button" className="link" onClick={() => remove(i.id)}>
                     Delete

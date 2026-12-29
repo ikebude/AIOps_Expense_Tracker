@@ -143,3 +143,30 @@ Owner check-in not possible during the audit run; the plan follows the org audit
 pytest 32 -> 39 passed; vitest 29 passed; lint clean; build OK; npm audit: 0 prod, 6 moderate dev-only (no fix); pip-audit clean; benchmark artefacts byte-identical after all changes.
 Fixed: receipt-parser ReDoS (unauthenticated, >15 s per request), per-row CSV classification (~28 s for 5,000 rows), forecast buried below the list, README test counts and receipt caveat, dashboard screenshot.
 Open and owner decisions: see tasks/AUDIT_2026-11-01.md.
+
+---
+
+# Ready for first testers (2026-12-29)
+
+Why: a new tester's first step is importing a statement. Nigerian banks mostly give PDF or Excel, and the
+app took only CSV, so that step failed. Other faults below were seen by using the app as a new tester.
+
+- [x] Read PDF statements (ruled tables and plain layouts, passwords), Excel files and the web pages some banks call ".xls"
+- [x] Check every row against the statement's own running balance and say how many agree
+- [x] Read pasted bank alerts, asking for the date when an alert has none
+- [x] Spot rows that match the date and amount of something already saved (alert, then statement)
+- [x] Forecast: show real monthly totals, leave out the unfinished month, say the error in plain words
+- [x] Plain words for unusual spending, months and dates
+- [x] Ask before deleting; "Delete" on one line; phone header and tabs
+- [x] Tester feedback, read by the admin; privacy page in the app, linked from sign-up
+- [x] Say what the app is for on the sign-in page
+- [x] Tests for all of it, full suite, browser test at phone and laptop size
+
+### Review (2026-12-29)
+- Baseline 139 pytest; now 180 pytest, 56 vitest (was 49), browser test at 390 and 1280 px, lint and build clean.
+- The browser test found a fault the unit tests missed: choosing the same file twice did nothing.
+- The balance check is the safety net for PDF reading: a misread amount shows up as a row that doesn't fit.
+- Also fixed: the production web server refused the largest statements the app accepts, and nobody could ask
+  for a second confirmation email.
+- Not verified: any real bank's PDF. Every statement here is generated. First thing to ask testers for is
+  the bank's name when a file fails, never the statement.

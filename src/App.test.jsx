@@ -76,7 +76,7 @@ describe('App', () => {
   test('network failure shows cannot reach message', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('x') }))
     render(<App />)
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Cannot reach the API/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Can't reach the server/)
   })
 
   test('adding an expense sends numeric amount and shows new row', async () => {
@@ -85,7 +85,7 @@ describe('App', () => {
     })
     render(<App />)
     await screen.findAllByText('SHOPRITE')
-    await userEvent.type(screen.getByLabelText('Narration'), 'Lunch')
+    await userEvent.type(screen.getByLabelText('What for'), 'Lunch')
     await userEvent.type(screen.getByLabelText('Amount (₦)'), '12,000')
     await userEvent.click(screen.getByRole('button', { name: 'Add expense' }))
     await screen.findByText('Expense added')
@@ -98,7 +98,7 @@ describe('App', () => {
     mockApi()
     render(<App />)
     await screen.findAllByText('SHOPRITE')
-    await userEvent.type(screen.getByLabelText('Narration'), 'Lunch')
+    await userEvent.type(screen.getByLabelText('What for'), 'Lunch')
     await userEvent.type(screen.getByLabelText('Amount (₦)'), 'abc')
     await userEvent.click(screen.getByRole('button', { name: 'Add expense' }))
     expect(screen.getByLabelText(/Amount \(₦\)/)).toHaveAttribute('aria-invalid', 'true')
@@ -109,7 +109,7 @@ describe('App', () => {
     mockApi({ 'POST /v1/expenses': () => json({ detail: 'Invalid or missing API key' }, 401) })
     render(<App />)
     await screen.findAllByText('SHOPRITE')
-    await userEvent.type(screen.getByLabelText('Narration'), 'Lunch')
+    await userEvent.type(screen.getByLabelText('What for'), 'Lunch')
     await userEvent.type(screen.getByLabelText('Amount (₦)'), '50')
     await userEvent.click(screen.getByRole('button', { name: 'Add expense' }))
     expect(await screen.findByText('Invalid or missing API key')).toBeInTheDocument()
@@ -119,7 +119,7 @@ describe('App', () => {
     const f = mockApi({ 'POST /v1/expenses': () => json(row({ id: 'E3' }), 201) })
     render(<App />)
     await screen.findAllByText('SHOPRITE')
-    await userEvent.type(screen.getByLabelText('Narration'), 'Lunch')
+    await userEvent.type(screen.getByLabelText('What for'), 'Lunch')
     await userEvent.type(screen.getByLabelText('Amount (₦)'), '50')
     await userEvent.click(screen.getByRole('button', { name: 'Add expense' }))
     await screen.findByText('Expense added')
@@ -186,10 +186,10 @@ describe('App', () => {
     mockApi({ 'POST /v1/receipt/parse': () => json({ merchant: 'NNPC', date: '2026-02-10', total_ngn: 12000, suggested_category: 'Transport & Fuel', category_confidence: 0.8 }) })
     render(<App />)
     await screen.findAllByText('SHOPRITE')
-    await userEvent.type(screen.getByLabelText('Paste receipt text'), 'TOTAL 12000')
-    await userEvent.click(screen.getByRole('button', { name: 'Parse receipt text' }))
+    await userEvent.type(screen.getByLabelText('Receipt text'), 'TOTAL 12000')
+    await userEvent.click(screen.getByRole('button', { name: 'Fill in the form' }))
     await waitFor(() => expect(screen.getByLabelText('Amount (₦)')).toHaveValue('12000'))
-    expect(screen.getByLabelText('Merchant')).toHaveValue('NNPC')
+    expect(screen.getByLabelText('Paid to (optional)')).toHaveValue('NNPC')
     expect(screen.getByText(/Suggested: Transport & Fuel/)).toBeInTheDocument()
   })
 
@@ -197,7 +197,7 @@ describe('App', () => {
     mockApi()
     render(<App />)
     await screen.findAllByText('SHOPRITE')
-    expect(screen.getByText(/text only\. It does not read images|only\. It does not read images/)).toBeInTheDocument()
+    expect(screen.getByText(/It does not read images or photos yet/)).toBeInTheDocument()
   })
 
   test('anomaly row shows Unusual and the reason', async () => {
@@ -243,14 +243,14 @@ describe('App', () => {
   test('forecast 422 shows need 3 months message', async () => {
     mockApi()
     render(<App />)
-    expect(await screen.findByText('Need at least 3 months of history')).toBeInTheDocument()
+    expect(await screen.findByText(/once you have 3 finished months/)).toBeInTheDocument()
   })
 
   test('forecast chart renders accessible svg and wape', async () => {
     mockApi({ 'GET /v1/forecast': () => json({ holdout_wape: 0.081, historical_monthly_total_ngn: { '2026-01': 100, '2026-02': 120 }, forecast_monthly_total_ngn: { '2026-03': 130 } }) })
     render(<App />)
     expect(await screen.findByRole('img', { name: /Monthly spend and forecast/ })).toBeInTheDocument()
-    expect(screen.getByText(/Holdout WAPE 8\.1%/)).toBeInTheDocument()
+    expect(screen.getByText(/off by about 8%/)).toBeInTheDocument()
   })
 
   test('changing month refetches summary and list', async () => {

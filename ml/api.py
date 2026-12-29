@@ -37,7 +37,7 @@ from ml.ingestion import (
     fingerprint_rows,
     parse_bank_csv_report,
 )
-from ml import ocr
+from ml import ocr, statements
 
 _STATE: dict[str, Any] = {}
 _STATE_LOCK = threading.Lock()
@@ -105,7 +105,8 @@ from ml.bodylimit import BodySizeLimit  # noqa: E402
 app.add_middleware(
     BodySizeLimit,
     max_bytes=64 * 1024,
-    limits={"/v1/csv/import": 2_100_000, "/v1/anomalies": 4_500_000, "/v1/receipt/photo": ocr.MAX_BASE64_CHARS + 4096},
+    limits={"/v1/csv/import": 2_100_000, "/v1/statement/import": statements.MAX_BASE64_CHARS + 8192,
+            "/v1/alerts/import": 400_000, "/v1/anomalies": 4_500_000, "/v1/receipt/photo": ocr.MAX_BASE64_CHARS + 4096},
 )
 
 
@@ -187,6 +188,30 @@ class CsvImportRequest(BaseModel):
         if bad or len(v) > len(MAPPABLE) or any(len(x) > 60 for x in v.values()):
             raise ValueError(f"mapping keys must be among {', '.join(MAPPABLE)}, values up to 60 characters")
         return v
+
+
+def _check_mapping(v: dict[str, str] | None) -> dict[str, str] | None:
+    if v is not None and (set(v) - set(MAPPABLE) or any(len(x) > 60 for x in v.values())):
+        raise ValueError(f"mapping keys must be among {', '.join(MAPPABLE)}, values up to 60 characters")
+    return v
+
+
+class StatementImportRequest(BaseModel):
+    file_base64: str = Field(..., min_length=4, max_length=statements.MAX_BASE64_CHARS)
+    password: str = Field(default="", max_length=120, description="For a locked PDF; used once, never stored")
+    bank_hint: str = Field(default="auto", max_length=60)
+    mapping: dict[str, str] | None = None
+    save: bool = False
+    skip_similar: bool = Field(default=False, description="Leave out rows that match the date and amount of a saved one")
+
+    _mapping = field_validator("mapping")(classmethod(lambda cls, v: _check_mapping(v)))
+
+
+class AlertsImportRequest(BaseModel):
+    text: str = Field(..., min_length=5, max_length=100_000)
+    default_date: str = Field(default="", max_length=10, description="YYYY-MM-DD for alerts that carry no date")
+    save: bool = False
+    skip_similar: bool = True
 
 
 class ReceiptPhotoRequest(BaseModel):
@@ -337,18 +362,64 @@ def import_bank_csv_endpoint(req: CsvImportRequest, who: Principal = Depends(can
         rows, skipped = parse_bank_csv_report(req.csv_text, bank_hint=req.bank_hint, mapping=req.mapping)
     except csv.Error as e:  # e.g. a field over the csv module's 131072-char limit
         raise HTTPException(422, f"Unreadable CSV: {e}") from None
+    return _import_rows(who, rows, skipped, save=req.save)
+
+
+@app.post("/v1/statement/import", dependencies=[Depends(rate_limit_feedback)])
+def import_statement(req: StatementImportRequest, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    """Read a PDF, Excel or CSV statement. The file is read from memory and never stored."""
+    balances: list[float | None] = []
+    try:
+        text = statements.to_csv_text(statements.decode_file(req.file_base64), req.password)
+        rows, skipped = parse_bank_csv_report(text, bank_hint=req.bank_hint, mapping=req.mapping, balances=balances)
+    except statements.PasswordNeeded as e:
+        raise HTTPException(423, str(e)) from None
+    except statements.StatementError as e:
+        raise HTTPException(422, str(e)) from None
+    except csv.Error:
+        raise HTTPException(422, "That file couldn't be read as a statement.") from None
+    return _import_rows(who, rows, skipped, save=req.save, skip_similar=req.skip_similar,
+                        balance=statements.check_balance(rows, balances))
+
+
+@app.post("/v1/alerts/import", dependencies=[Depends(rate_limit_default)])
+def import_alerts(req: AlertsImportRequest, who: Principal = Depends(can_write)) -> dict[str, Any]:
+    """Read pasted SMS or email alerts from a bank."""
+    if req.default_date and not statements.valid_iso_date(req.default_date):
+        raise HTTPException(422, "Pick a real date for the alerts that have none")
+    try:
+        rows, skipped = statements.parse_alerts(req.text, req.default_date)
+    except statements.StatementError as e:
+        raise HTTPException(422, str(e)) from None
+    return _import_rows(who, rows, skipped, save=req.save, skip_similar=req.skip_similar)
+
+
+def _import_rows(
+    who: Principal, rows: list[dict[str, Any]], skipped: list[dict[str, Any]], *, save: bool,
+    skip_similar: bool = False, balance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Sort the rows into categories and, when asked, save them. Shared by every kind of import."""
     if len(rows) > MAX_CSV_ROWS:
-        raise HTTPException(422, f"CSV has {len(rows)} rows; the limit is {MAX_CSV_ROWS} per request")
+        raise HTTPException(422, f"That has {len(rows)} rows; up to {MAX_CSV_ROWS} can be read at once. "
+                                 "Download a shorter date range.")
     enriched = [{**r, **pred} for r, pred in zip(rows, _predict(who, rows))]
+    prints = fingerprint_rows(enriched)
+    similar = store.find_similar(who.ws, enriched, prints)
+    for i in similar:
+        enriched[i]["similar"] = True
     out: dict[str, Any] = {
         "imported_count": len(enriched),
         "skipped_count": len(skipped),
         "skipped": skipped[:100],
+        "similar_count": len(similar),
+        "balance_check": balance,
         "transactions": enriched,
     }
-    if req.save:
+    if save:
         expenses, income = [], []
-        for r, fp in zip(enriched, fingerprint_rows(enriched)):
+        for i, (r, fp) in enumerate(zip(enriched, prints)):
+            if skip_similar and i in similar:
+                continue
             if r["tx_type"] == "income":
                 income.append({**r, "fingerprint": fp})
             else:
@@ -443,7 +514,18 @@ def get_spend_forecast(
     df = _store_df(who.ws)
     if df["month"].nunique() < 3:
         raise HTTPException(422, "Need at least 3 months of history to forecast")
-    return forecast_category_spend(df, horizon_months=horizon_months)
+    # A month still in progress would look like a drop in spending, so it is forecast, not learned from.
+    this_month = dt.date.today().strftime("%Y-%m")
+    finished = df[df["month"] < this_month]
+    if finished["month"].nunique() < 3:
+        raise HTTPException(422, "Need at least 3 finished months of history to forecast")
+    out = forecast_category_spend(finished, horizon_months=horizon_months)
+    totals = df.groupby("month")["amount_ngn"].sum()
+    # What was really spent, one-off spikes included, so the chart matches the monthly summary.
+    out["actual_monthly_total_ngn"] = {m: round(float(v), 2) for m, v in totals.items() if m < this_month}
+    out["this_month_so_far_ngn"] = round(float(totals.get(this_month, 0.0)), 2)
+    out["this_month"] = this_month
+    return out
 
 
 @app.get("/v1/categories")

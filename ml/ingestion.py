@@ -55,6 +55,13 @@ def normalize_date_str(raw_date: str) -> str:
         "%d %b %Y",
         "%d/%m/%y",
         "%Y/%m/%d",
+        "%d-%b-%y",
+        "%d-%B-%Y",
+        "%d/%b/%Y",
+        "%d-%m-%y",
+        "%d.%m.%Y",
+        "%d.%m.%y",
+        "%Y-%m-%dT%H:%M:%S",
     )
     for fmt in formats:
         try:
@@ -63,7 +70,7 @@ def normalize_date_str(raw_date: str) -> str:
             continue
 
     # Try full text with time or 2-token date
-    for fmt in ("%d %b %Y", "%d %B %Y"):
+    for fmt in ("%d %b %Y", "%d %B %Y", "%d %b %y", "%b %d, %Y", "%B %d, %Y"):
         try:
             tokens = " ".join(text.split()[:3])
             return datetime.strptime(tokens, fmt).strftime("%Y-%m-%d")
@@ -127,7 +134,8 @@ _BANK_NAMES = (
 COLUMN_SYNONYMS: dict[str, tuple[str, ...]] = {
     "date": (
         "trans. date", "trans date", "transaction date", "trans. time", "date", "posting date", "post date",
-        "date posted", "tran date", "txn date", "transaction time", "value date", "value. date",
+        "date posted", "tran date", "txn date", "transaction time", "date/time", "date & time", "date and time", "datetime",
+        "transaction date/time", "value date", "value. date",
     ),
     "narration": (
         "remarks", "narration", "description", "details", "transaction details", "transaction description",
@@ -137,6 +145,10 @@ COLUMN_SYNONYMS: dict[str, tuple[str, ...]] = {
     "credit": ("credit", "money in", "deposit", "deposits", "cr", "credit amount", "credits", "paid in"),
     "amount": ("amount", "transaction amount", "value", "amount ngn"),
     "type": ("trans. type", "transaction type", "type", "dr/cr", "debit/credit", "direction"),
+    "balance": (
+        "balance", "balance after", "running balance", "available balance", "closing balance", "book balance",
+        "account balance", "current balance", "bal",
+    ),
     "channel": ("channel",),
     "merchant": ("merchant",),
 }
@@ -190,13 +202,17 @@ def parse_bank_csv(csv_text: str, bank_hint: str = "auto") -> list[dict[str, Any
 
 
 def parse_bank_csv_report(
-    csv_text: str, bank_hint: str = "auto", mapping: dict[str, str] | None = None
+    csv_text: str,
+    bank_hint: str = "auto",
+    mapping: dict[str, str] | None = None,
+    balances: list[float | None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Like parse_bank_csv, but also return the rows that were skipped and why.
 
     ``mapping`` names the file's own columns for an unfamiliar layout, e.g.
     ``{"date": "Txn Dt", "narration": "Memo", "debit": "Out"}``; it wins over the built-in names.
-    Skipped rows carry only their line number and a reason, never their contents."""
+    Skipped rows carry only their line number and a reason, never their contents. ``balances``, when
+    given, is filled with each record's running balance (None where the row has none)."""
     skipped: list[dict[str, Any]] = []
     # Excel exports often start with a UTF-8 BOM, which would hide the first header (the date).
     lines = csv_text.strip().lstrip("\ufeff").splitlines()
@@ -295,6 +311,11 @@ def parse_bank_csv_report(
         if "merchant" in headers_map and row.get(headers_map["merchant"]):
             merchant = str(row[headers_map["merchant"]]).strip().upper()
 
+        if balances is not None:
+            raw_balance = first("balance")
+            overdrawn = raw_balance.strip().upper().endswith("DR")
+            value = parse_ngn_amount(re.sub(r"(?i)\s*(cr|dr)$", "", raw_balance.strip())) if raw_balance else None
+            balances.append(-value if value and overdrawn else value)
         records.append(
             {
                 "date": iso_date,

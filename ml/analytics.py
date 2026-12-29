@@ -63,7 +63,7 @@ def detect_spending_anomalies(
         if is_flagged:
             ratio = amt / max(med, 1.0)
             reasons.append(
-                f"₦{amt:,.0f} is {ratio:.1f}x category median (₦{med:,.0f}) in '{cat}' (z_mad={z_mad:.2f})"
+                f"₦{amt:,.0f} is about {ratio:.1f} times your usual {cat} payment of ₦{med:,.0f}"
             )
         else:
             reasons.append("Within normal category band")

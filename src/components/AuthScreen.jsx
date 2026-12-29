@@ -22,7 +22,7 @@ const clearLink = () => {
   }
 }
 
-export default function AuthScreen({ onSignedIn }) {
+export default function AuthScreen({ onSignedIn, onPrivacy }) {
   const [link] = useState(readLink)
   const [mode, setMode] = useState(link?.kind === 'reset' ? 'reset' : link?.kind === 'invite' ? 'invite' : 'signin')
   const [email, setEmail] = useState('')
@@ -96,6 +96,15 @@ export default function AuthScreen({ onSignedIn }) {
 
   return (
     <main className="auth">
+      {(mode === 'signin' || mode === 'signup') && (
+        <div className="intro">
+          <h2>See where your naira goes</h2>
+          <p>
+            Choose a bank statement or paste your bank alerts. The app sorts every payment, adds up your months, warns you
+            before a budget runs out and shows what next month may look like.
+          </p>
+        </div>
+      )}
       <form className="card" onSubmit={submit} aria-labelledby="auth-h" noValidate>
         <h2 id="auth-h">{titles[mode]}</h2>
         {mode === 'invite' && (
@@ -120,6 +129,14 @@ export default function AuthScreen({ onSignedIn }) {
             />
             {mode !== 'signin' && <small className="hint">At least 10 characters.</small>}
           </label>
+        )}
+        {mode === 'signup' && (
+          <p className="hint">
+            The app never asks for your bank login, card or PIN.{' '}
+            <button type="button" className="link" onClick={onPrivacy}>
+              What we keep and how to delete it
+            </button>
+          </p>
         )}
         {error && (
           <p className="field-err" role="alert">

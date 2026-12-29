@@ -25,17 +25,20 @@ import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
 import SettingsPage from './components/SettingsPage'
 import BillingPage from './components/BillingPage'
+import FeedbackPage from './components/FeedbackPage'
+import PrivacyPage from './components/PrivacyPage'
+import StartHere from './components/StartHere'
 import SummaryCards from './components/SummaryCards'
 import ExpenseForm from './components/ExpenseForm'
 import ReceiptParser from './components/ReceiptParser'
 import ExpenseList from './components/ExpenseList'
 import ForecastChart from './components/ForecastChart'
 import ThemeToggle from './components/ThemeToggle'
-import { EmptyState, ErrorState, Skeleton } from './components/StatusStates'
+import { ErrorState, Skeleton } from './components/StatusStates'
 
 const PAGE = 50
 
-function Overview({ onAuthLost, canWrite, onCategories }) {
+function Overview({ onAuthLost, canWrite, onCategories, onImport }) {
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
   const [categories, setCategories] = useState([])
@@ -51,7 +54,7 @@ function Overview({ onAuthLost, canWrite, onCategories }) {
     } catch (e) {
       setForecast({
         data: null,
-        error: e.status === 422 ? 'Need at least 3 months of history' : e.message,
+        error: e.status === 422 ? 'This shows what next month may cost once you have 3 finished months of spending.' : e.message,
       })
     }
   }, [])
@@ -96,9 +99,18 @@ function Overview({ onAuthLost, canWrite, onCategories }) {
     }
   }
 
-  const onCreated = (row) => {
-    setList((l) => ({ items: [row, ...l.items], total: l.total + 1 }))
-    refreshSummary(month)
+  // Read the list again rather than put the new row on top: it may belong to another month or an earlier day.
+  const onCreated = async () => {
+    try {
+      const [s, l] = await Promise.all([
+        getSummary(month ?? undefined),
+        listExpenses({ month: month ?? undefined, limit: PAGE }),
+      ])
+      setSummary(s)
+      setList(l)
+    } catch (e) {
+      setError(e.message)
+    }
     loadForecast()
   }
 
@@ -143,10 +155,12 @@ function Overview({ onAuthLost, canWrite, onCategories }) {
   }
 
   const demo = Boolean(summary?.demo_data)
+  const empty = status === 'ready' && list.total === 0 && summary.available_months.length === 0
 
   return (
     <>
       {demo && <p className="pill">Demo data (synthetic)</p>}
+      {empty && canWrite && <StartHere onImport={() => onImport('file')} onAlerts={() => onImport('alerts')} />}
       {status === 'loading' && <Skeleton rows={4} label="Loading expenses" />}
       {status === 'error' && (
         <ErrorState
@@ -160,7 +174,7 @@ function Overview({ onAuthLost, canWrite, onCategories }) {
       {status === 'ready' && (
         <main className="grid">
           <div className="col">
-            <SummaryCards summary={summary} month={month} onMonth={onMonth} />
+            {!empty && <SummaryCards summary={summary} month={month} onMonth={onMonth} />}
             {canWrite && <ExpenseForm categories={categories} prefill={prefill} onCreated={onCreated} />}
             {canWrite && <ReceiptParser onParsed={setPrefill} />}
           </div>
@@ -171,19 +185,15 @@ function Overview({ onAuthLost, canWrite, onCategories }) {
             ) : (
               forecast.error && (
                 <section className="card">
-                  <h2>Spend forecast</h2>
+                  <h2>What's coming</h2>
                   <p className="hint">{forecast.error}</p>
                 </section>
               )
             )}
             {list.items.length === 0 ? (
               <section className="card">
-                <EmptyState />
-                {canWrite && (
-                  <p className="hint">
-                    Fastest start: <a href="#/import">import a bank statement</a>, or add an expense on the left.
-                  </p>
-                )}
+                <h2>Expenses</h2>
+                <p className="empty">{empty ? 'No expenses yet. They show here, sorted into categories.' : 'Nothing in this month.'}</p>
               </section>
             ) : (
               <>
@@ -240,6 +250,8 @@ export default function App() {
   const [wsId, setWsId] = useState('')
   const [page, setPage] = useState(() => (takePaymentReference() ? 'billing' : pageFromHash(window.location.hash)))
   const [categories, setCategories] = useState([])
+  const [importStart, setImportStart] = useState('file')
+  const [lastPage, setLastPage] = useState('overview')
 
   useEffect(() => {
     const onHash = () => setPage(pageFromHash(window.location.hash))
@@ -248,6 +260,7 @@ export default function App() {
   }, [])
 
   const goto = (id) => {
+    if (page !== 'feedback' && page !== 'privacy') setLastPage(page)
     setPage(id)
     try {
       window.history.replaceState(null, '', `#/${id}`)
@@ -329,7 +342,9 @@ export default function App() {
   const body = () => {
     switch (page) {
       case 'import':
-        return <ImportPage canWrite={canWrite} />
+        return <ImportPage canWrite={canWrite} start={importStart} onDone={() => goto('overview')} />
+      case 'feedback':
+        return <FeedbackPage isAdmin={Boolean(user?.is_admin)} from={lastPage} />
       case 'budgets':
         return <BudgetsPage categories={categories} canWrite={canWrite} />
       case 'income':
@@ -353,7 +368,17 @@ export default function App() {
           />
         )
       default:
-        return <Overview onAuthLost={signedOut} canWrite={canWrite} onCategories={onCategories} />
+        return (
+          <Overview
+            onAuthLost={signedOut}
+            canWrite={canWrite}
+            onCategories={onCategories}
+            onImport={(way) => {
+              setImportStart(way)
+              goto('import')
+            }}
+          />
+        )
     }
   }
 
@@ -375,9 +400,9 @@ export default function App() {
                 </select>
               </label>
             ) : (
-              <span className="hint">{current?.name}</span>
+              <span className="hint who">{current?.name}</span>
             )}
-            <span className="hint">{user?.email}</span>
+            <span className="hint who">{user?.email}</span>
             <button type="button" onClick={onSignOut}>
               Sign out
             </button>
@@ -386,15 +411,17 @@ export default function App() {
         <ThemeToggle />
       </header>
 
-      {auth === 'none' && <AuthScreen onSignedIn={onSignedIn} />}
+      {page === 'privacy' && <PrivacyPage signedIn={auth === 'ready'} onBack={() => goto(auth === 'ready' ? lastPage : 'overview')} />}
+      {auth === 'none' && page !== 'privacy' && <AuthScreen onSignedIn={onSignedIn} onPrivacy={() => goto('privacy')} />}
       {auth === 'checking' &&
         (authError ? (
           <ErrorState message={authError} onRetry={checkSession} />
         ) : (
           <Skeleton rows={2} label="Signing in" />
         ))}
-      {auth === 'ready' && <Nav page={page} onPage={goto} />}
+      {auth === 'ready' && page !== 'privacy' && <Nav page={page} onPage={goto} />}
       {auth === 'ready' &&
+        page !== 'privacy' &&
         (current?.suspended ? (
           <ErrorState message="This workspace is suspended. Contact support." />
         ) : current ? (
@@ -407,6 +434,13 @@ export default function App() {
         ) : (
           <ErrorState message="You're not in any workspace yet." />
         ))}
+      {auth === 'ready' && page !== 'privacy' && (
+        <footer className="foot">
+          <button type="button" className="link" onClick={() => goto('privacy')}>
+            What we keep and how to delete it
+          </button>
+        </footer>
+      )}
     </div>
   )
 }

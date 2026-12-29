@@ -417,6 +417,33 @@ def admin_emails(_: User = Depends(require_admin)) -> dict[str, Any]:
     return {"smtp_configured": mail.smtp_configured(), "emails": mail.outbox_status(get_control_plane())}
 
 
+class FeedbackIn(BaseModel):
+    kind: Literal["broken", "confusing", "idea", "other"]
+    message: str = Field(..., max_length=4000)
+    page: str = Field(default="", max_length=80)
+
+
+class FeedbackDone(BaseModel):
+    done: bool
+
+
+@router.post("/v1/feedback", status_code=201, dependencies=auth_limited)
+def send_feedback(payload: FeedbackIn, user: User = Depends(require_user)) -> dict[str, Any]:
+    get_control_plane().add_feedback(user, payload.kind, payload.message, payload.page)
+    return {"detail": "Thank you. Your message has been saved and will be read."}
+
+
+@router.get("/v1/admin/feedback")
+def admin_feedback(_: User = Depends(require_admin)) -> dict[str, Any]:
+    return {"feedback": get_control_plane().list_feedback()}
+
+
+@router.post("/v1/admin/feedback/{feedback_id}")
+def admin_close_feedback(feedback_id: int, payload: FeedbackDone, _: User = Depends(require_admin)) -> dict[str, Any]:
+    get_control_plane().close_feedback(feedback_id, payload.done)
+    return {"id": feedback_id, "done": payload.done}
+
+
 @router.get("/v1/admin/audit")
 def admin_audit(_: User = Depends(require_admin)) -> dict[str, Any]:
     return {"entries": get_control_plane().audit_entries()}

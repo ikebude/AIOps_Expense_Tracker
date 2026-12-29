@@ -7,6 +7,8 @@ import IncomePage from './components/IncomePage'
 import RulesPage from './components/RulesPage'
 import SettingsPage from './components/SettingsPage'
 import BillingPage from './components/BillingPage'
+import FeedbackPage from './components/FeedbackPage'
+import { formatDate, formatMonth } from './lib/format'
 import Nav from './components/Nav'
 import { pageFromHash } from './lib/pages'
 import { clearSession, takePaymentReference } from './lib/api'
@@ -61,34 +63,100 @@ describe('ImportPage', () => {
       ],
     }
     const f = mockApi({
-      'POST /v1/csv/import': (o) =>
+      'POST /v1/statement/import': (o) =>
         body(o).save
           ? json({ ...preview, saved_count: 0, duplicate_count: 1, income_saved_count: 1, income_duplicate_count: 0 })
           : json(preview),
     })
     render(<ImportPage canWrite />)
     const file = new File(['Date,Description,Debit\n2026-01-05,POS SPAR,900\n'], 'zenith.csv', { type: 'text/csv' })
-    await userEvent.upload(screen.getByLabelText('Statement file (CSV)'), file)
-    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    await userEvent.upload(screen.getByLabelText('Statement file (PDF, Excel or CSV)'), file)
     expect(await screen.findByText(/Found 2 rows from Zenith Bank/)).toBeInTheDocument()
-    expect(screen.getByText(/lines 9/)).toBeInTheDocument()
+    expect(screen.getByText(/no date \(number 9\)/)).toBeInTheDocument()
     expect(screen.getByText('+₦5,000.00')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Save 2 rows/ }))
-    expect(await screen.findByRole('status')).toHaveTextContent('Saved 0 expenses and 1 income rows. 1 were already saved')
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved 0 expenses and 1 income row. 1 were already saved')
     const calls = f.mock.calls.map(([, o]) => body(o))
+    expect(atob(calls[0].file_base64)).toContain('POS SPAR,900')
     expect(calls[0].save).toBe(false)
     expect(calls[1].save).toBe(true)
   })
 
-  test('column names are sent as a mapping', async () => {
-    const f = mockApi({ 'POST /v1/csv/import': () => json({ imported_count: 0, skipped_count: 0, skipped: [], transactions: [] }) })
+  test('a locked PDF asks for its password and reads again with it', async () => {
+    const f = mockApi({
+      'POST /v1/statement/import': (o) =>
+        body(o).password === '1234'
+          ? json({ imported_count: 1, skipped_count: 0, skipped: [], similar_count: 0, balance_check: { checked: 1, agree: 1, off: [] },
+              transactions: [{ date: '2026-01-05', narration: 'POS SPAR', category: 'Feeding & Groceries', amount_ngn: 900, tx_type: 'expense', bank: 'GTBank' }] })
+          : json({ detail: 'This PDF is locked. Type the password your bank gave you for it.' }, 423),
+    })
     render(<ImportPage canWrite />)
-    await userEvent.upload(screen.getByLabelText('Statement file (CSV)'), new File(['a,b\n1,2\n'], 'x.csv', { type: 'text/csv' }))
+    await userEvent.upload(screen.getByLabelText('Statement file (PDF, Excel or CSV)'), new File(['%PDF-1.7'], 's.pdf', { type: 'application/pdf' }))
+    await userEvent.type(await screen.findByLabelText(/Password for this PDF/), '1234')
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(await screen.findByText(/add up to the running balance/)).toBeInTheDocument()
+    expect(f).toHaveBeenCalledTimes(2)
+  })
+
+  test('alerts are pasted, and rows that look already saved are left out unless you say so', async () => {
+    const f = mockApi({
+      'POST /v1/alerts/import': (o) =>
+        json({ imported_count: 2, skipped_count: 0, skipped: [], similar_count: 1, balance_check: null, ...(body(o).save && { saved_count: 1, duplicate_count: 0, income_saved_count: 0, income_duplicate_count: 0 }),
+          transactions: [
+            { date: '2026-01-05', narration: 'SPAR', category: 'Feeding & Groceries', amount_ngn: 900, tx_type: 'expense', bank: '', similar: true },
+            { date: '2026-01-06', narration: 'BOLT', category: 'Transport & Fuel', amount_ngn: 3000, tx_type: 'expense', bank: '' },
+          ] }),
+    })
+    const onDone = vi.fn()
+    render(<ImportPage canWrite onDone={onDone} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Bank alerts' }))
+    await userEvent.type(screen.getByLabelText('Paste your bank alerts'), 'Amt: N900 DR Date: 05-Jan-2026')
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(await screen.findByText('already have this?')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Save 1 row' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved 1 expense and 0 income rows.')
+    expect(body(f.mock.calls[1][1])).toMatchObject({ save: true, skip_similar: true })
+    await userEvent.click(screen.getByRole('button', { name: 'See where it went' }))
+    expect(onDone).toHaveBeenCalled()
+  })
+
+  test('the file box is emptied for the next file, so the same file can be chosen again', async () => {
+    mockApi({
+      'POST /v1/statement/import': (o) =>
+        json({ imported_count: 1, skipped_count: 0, skipped: [], ...(body(o).save && { saved_count: 1, duplicate_count: 0, income_saved_count: 0, income_duplicate_count: 0 }),
+          transactions: [{ date: '2026-01-05', narration: 'SPAR', category: 'Feeding & Groceries', amount_ngn: 900, tx_type: 'expense', bank: '' }] }),
+    })
+    render(<ImportPage canWrite />)
+    const box = () => screen.getByLabelText('Statement file (PDF, Excel or CSV)')
+    await userEvent.upload(box(), new File(['x'], 's.csv', { type: 'text/csv' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Save 1 row' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Bring in more' }))
+    expect(box().files).toHaveLength(0)
+  })
+
+  test('rows that do not fit the balance are pointed out', async () => {
+    mockApi({
+      'POST /v1/statement/import': () => json({ imported_count: 2, skipped_count: 0, skipped: [], similar_count: 0, balance_check: { checked: 3, agree: 2, off: [1] },
+        transactions: [
+          { date: '2026-01-05', narration: 'SPAR', category: 'Feeding & Groceries', amount_ngn: 900, tx_type: 'expense', bank: '' },
+          { date: '2026-01-06', narration: 'BOLT', category: 'Transport & Fuel', amount_ngn: 3000, tx_type: 'expense', bank: '' },
+        ] }),
+    })
+    render(<ImportPage canWrite />)
+    await userEvent.upload(screen.getByLabelText('Statement file (PDF, Excel or CSV)'), new File(['x'], 's.csv', { type: 'text/csv' }))
+    expect(await screen.findByText(/1 row doesn't fit the running balance/)).toBeInTheDocument()
+    expect(screen.getByText('check')).toBeInTheDocument()
+  })
+
+  test('column names are sent as a mapping', async () => {
+    const f = mockApi({ 'POST /v1/statement/import': () => json({ imported_count: 0, skipped_count: 0, skipped: [], transactions: [] }) })
+    render(<ImportPage canWrite />)
+    await userEvent.upload(screen.getByLabelText('Statement file (PDF, Excel or CSV)'), new File(['a,b\n1,2\n'], 'x.csv', { type: 'text/csv' }))
     await userEvent.click(screen.getByRole('button', { name: 'My bank uses different column names' }))
     await userEvent.type(screen.getByLabelText('Date column'), 'Txn Dt')
-    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
-    await screen.findByText(/Nothing recognisable/)
-    expect(body(f.mock.calls[0][1]).mapping).toEqual({ date: 'Txn Dt' })
+    await userEvent.click(screen.getByRole('button', { name: 'Read again' }))
+    await waitFor(() => expect(f).toHaveBeenCalledTimes(2))
+    expect(body(f.mock.calls[1][1]).mapping).toEqual({ date: 'Txn Dt' })
   })
 
   test('viewers can preview but not save', async () => {
@@ -152,7 +220,7 @@ describe('RulesPage', () => {
                accuracy: { available: true, held_out: 3, with_your_learning: 1, shared_model_only: 0.3333 } }),
     })
     render(<RulesPage categories={CATS} canWrite isOwner />)
-    expect(await screen.findByText(/your learning got/)).toHaveTextContent('100%')
+    expect(await screen.findByText(/it got/)).toHaveTextContent('100%')
     await userEvent.type(screen.getByLabelText('Contains'), 'bolt')
     await userEvent.selectOptions(screen.getByLabelText('Category'), 'Transport & Fuel')
     await userEvent.click(screen.getByRole('button', { name: 'Save rule' }))
@@ -162,6 +230,17 @@ describe('RulesPage', () => {
 })
 
 describe('SettingsPage', () => {
+  test('someone who missed the confirmation email can ask for another', async () => {
+    const f = mockApi({ 'POST /v1/auth/verify-email': () => json({ detail: 'A confirmation link is on its way to ada@example.com.' }, 202) })
+    const ws = { id: 'ws_aaaaaaaaaaaaaaaa', name: 'Personal', kind: 'personal', role: 'member' }
+    const { rerender } = render(<SettingsPage workspace={ws} me={{ email: 'ada@example.com', email_verified: false }} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Send the link again' }))
+    expect(await screen.findByText(/on its way to ada@example.com/)).toBeInTheDocument()
+    expect(f).toHaveBeenCalled()
+    rerender(<SettingsPage workspace={ws} me={{ email: 'ada@example.com', email_verified: true }} />)
+    expect(screen.queryByRole('button', { name: 'Send the link again' })).toBeNull()
+  })
+
   const WS = { id: 'ws_bbbbbbbbbbbbbbbb', name: 'Shop', kind: 'business', role: 'owner', suspended: false }
   const ME = { id: 1, email: 'ada@example.com', summary_emails: true }
 
@@ -298,4 +377,33 @@ describe('BillingPage', () => {
     expect(verifies).toHaveLength(1)
     expect(sessionStorage.getItem('et_pay_ref')).toBeNull()
   })
+})
+
+describe('FeedbackPage', () => {
+  test('sends a message with the page it was about; admins see and close them', async () => {
+    let done = null
+    const f = mockApi({
+      'POST /v1/feedback': () => json({ detail: 'Thank you.' }, 201),
+      'GET /v1/admin/feedback': () => json({ feedback: [{ id: 4, at: 1767000000, kind: 'broken', message: 'PDF failed', page: 'import', done_at: done, email: 'a@b.com' }] }),
+      'POST /v1/admin/feedback/4': (o) => {
+        done = body(o).done ? 1 : null
+        return json({ id: 4, done: true })
+      },
+    })
+    render(<FeedbackPage isAdmin from="import" />)
+    expect(await screen.findByText('PDF failed')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Tell us in your own words'), 'It broke')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Thank you.')).toBeInTheDocument()
+    const sent = f.mock.calls.find(([, o]) => o.method === 'POST')
+    expect(body(sent[1])).toEqual({ kind: 'broken', message: 'It broke', page: 'import' })
+    await userEvent.click(screen.getByRole('button', { name: 'Mark done' }))
+    expect(await screen.findByRole('button', { name: 'Open again' })).toBeInTheDocument()
+  })
+})
+
+test('dates and months read like a person wrote them', () => {
+  expect(formatDate('2026-12-05')).toBe('5 Dec 2026')
+  expect(formatMonth('2026-12')).toBe('December 2026')
+  expect(formatDate('')).toBe('')
 })
