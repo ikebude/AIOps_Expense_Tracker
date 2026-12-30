@@ -20,7 +20,7 @@ import {
   revokeApiKey,
   setSummaryEmails,
 } from '../lib/api'
-import { deviceName } from '../lib/format'
+import { deviceName, when } from '../lib/format'
 import { useAsync } from '../lib/useAsync'
 import { ErrorState, Skeleton } from './StatusStates'
 
@@ -243,7 +243,7 @@ function Sessions() {
               {deviceName(s.user_agent)}
               <br />
               <span className="hint">
-                {s.ip || ''} · last used {new Date((s.last_seen_at || s.created_at) * 1000).toLocaleString('en-NG')}
+                {[s.ip, `last used ${when(s.last_seen_at || s.created_at)}`].filter(Boolean).join(' · ')}
               </span>
             </span>
             {s.current ? (

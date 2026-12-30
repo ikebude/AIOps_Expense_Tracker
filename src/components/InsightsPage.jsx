@@ -12,7 +12,7 @@ function Repeats() {
   return (
     <section className="card" aria-labelledby="repeats-h">
       <h2 id="repeats-h">Charges that repeat</h2>
-      <p className="hint">Merchants that charged you in at least three months for about the same amount.</p>
+      <p className="hint">Charged about once a month, for about the same amount: subscriptions, rent, school fees, money for family.</p>
       {error && (
         <p className="field-err" role="alert">
           {error}
@@ -22,29 +22,31 @@ function Repeats() {
       {data && data.recurring.length > 0 && (
         <>
           <p>
-            About <strong>{formatNGN(data.yearly_total_ngn)}</strong> a year.
+            Together, about <strong>{formatNGN(data.yearly_total_ngn).replace(/\.\d+$/, '')}</strong> a year.
           </p>
-          <table className="mini stack">
-            <caption className="sr-only">Repeating charges</caption>
-            <thead>
-              <tr>
-                <th scope="col">Merchant</th>
-                <th scope="col" className="num">Usually</th>
-                <th scope="col" className="num">Last time</th>
-                <th scope="col">Note</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.recurring.map((r) => (
-                <tr key={r.merchant}>
-                  <td>{r.merchant}</td>
-                  <td className="num">{formatNGN(r.usual_ngn)}</td>
-                  <td className="num">{formatNGN(r.latest_ngn)}</td>
-                  <td>{r.price_rise_pct ? <span className="badge">Up {r.price_rise_pct}%</span> : `${r.months} months`}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ul className="cards always">
+            {data.recurring.map((r) => (
+              <li key={r.merchant} className="row-top">
+                <span>
+                  {r.merchant}
+                  <br />
+                  <span className="hint">
+                    Last charged {formatDate(r.last_date)}
+                    {r.price_rise_pct ? `. Usually ${formatNGN(r.usual_ngn)}.` : ''}
+                  </span>
+                </span>
+                <span className="num">
+                  <strong>{formatNGN(r.latest_ngn)}</strong>
+                  {r.price_rise_pct && (
+                    <>
+                      <br />
+                      <span className="badge">Up {r.price_rise_pct}%</span>
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
         </>
       )}
     </section>
@@ -78,7 +80,13 @@ function TaxYear() {
         Everyone with income, the self-employed too, files a personal income tax return by 31 March for the year
         before. Bank records count as proof of income. This adds up what you have here.
       </p>
-      <div className="actions">
+      <form
+        className="actions end"
+        onSubmit={(e) => {
+          e.preventDefault()
+          load()
+        }}
+      >
         <label className="field">
           <span>Year</span>
           <input inputMode="numeric" maxLength={4} value={year} placeholder={data ? String(data.year) : ''}
@@ -88,10 +96,8 @@ function TaxYear() {
           <span>Pension, NHF and life assurance paid (₦)</span>
           <input inputMode="decimal" value={deductions} onChange={(e) => setDeductions(e.target.value)} />
         </label>
-        <button type="button" onClick={() => load()}>
-          Work it out
-        </button>
-      </div>
+        <button type="submit">Work it out</button>
+      </form>
       {error && (
         <p className="field-err" role="alert">
           {error}
@@ -144,9 +150,9 @@ function TaxYear() {
 
 export default function InsightsPage() {
   return (
-    <>
+    <div className="col">
       <Repeats />
       <TaxYear />
-    </>
+    </div>
   )
 }

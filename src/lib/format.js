@@ -43,3 +43,7 @@ export function deviceName(ua) {
   if (browser && system) return `${browser} on ${system}`
   return browser || system || 'Another program'
 }
+
+/** Seconds since 1970 as "30 Dec 2026, 01:01", in the reader's own time. */
+export const when = (seconds) =>
+  new Date(seconds * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })

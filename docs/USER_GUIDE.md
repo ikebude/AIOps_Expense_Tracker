@@ -86,8 +86,9 @@ surprises stand out.
   month, for example 70% spent by the 12th.
 - **Bank charges:** Overview shows what the banks took this month: stamp duty, SMS alerts, transfer
   and account fees.
-- **Charges that repeat:** **Repeats and tax** lists merchants that charge you every month (DStv, a
-  gym, cloud hosting), what they cost in a year, and the ones whose price went up.
+- **Charges that repeat:** **Repeats and tax** lists merchants that charge you about once a month for about
+  the same amount (DStv, rent, hosting, money for family), what they cost in a year, and any whose price
+  went up. Fuel and rides are left out, because they come at no fixed time. A charge that stopped drops off.
 - **Tax year:** **Repeats and tax** also adds up a year's income by source, rent paid and bank
   charges for your personal income tax return, which is due by 31 March for the year before, and
   estimates the tax with the 2026 bands and rent relief. Enter what you paid into pension, NHF and

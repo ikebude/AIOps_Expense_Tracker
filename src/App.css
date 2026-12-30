@@ -19,6 +19,7 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
 .field-err { color: var(--danger); }
 .ok { color: var(--accent); min-height: 1.2em; margin: 8px 0 0; }
 .hint { color: var(--muted); font-size: 0.9rem; }
+.hint button.link { min-height: 0; }
 .suggestion { font-size: 0.9rem; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 12px; }
 .stat-label { margin: 0; color: var(--muted); font-size: 0.8rem; }
@@ -64,6 +65,8 @@ button.link { background: none; border: none; padding: 0; color: var(--accent, i
 .page > .grid, .page > .col { margin-bottom: 16px; }
 a { color: var(--text); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.actions.end { align-items: flex-end; }
+.actions.end .field { margin-bottom: 0; }
 .steps { padding-left: 20px; color: var(--muted); }
 .mapping { border: 1px solid var(--border); border-radius: 6px; margin: 12px 0; padding: 12px; }
 .mapping legend { font-size: 0.85rem; color: var(--muted); padding: 0 4px; }

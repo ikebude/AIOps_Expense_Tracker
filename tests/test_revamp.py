@@ -179,6 +179,30 @@ def test_repeating_charges_and_a_price_rise(make_client):
                                      "channel": "WEB", "bank": "GTBank", "amount_ngn": amount}, headers=h)
     out = c.get("/v1/recurring", headers=h).json()["recurring"]
     assert out[0]["merchant"] == "DSTV" and out[0]["usual_ngn"] == 15000.0 and out[0]["price_rise_pct"] == 26.7
+    assert out[0]["yearly_ngn"] == 19000 * 12  # the new price is what it costs from here on
+
+
+def test_only_monthly_charges_count_as_repeating(make_client):
+    c = make_client()
+    h = _signup(c)
+
+    def spend(merchant, *rows, channel="WEB"):
+        for day, amount in rows:
+            r = c.post("/v1/expenses", json={"date": day, "merchant": merchant, "narration": merchant, "channel": channel,
+                                             "bank": "GTBank", "amount_ngn": amount}, headers=h)
+            assert r.status_code < 300, r.text
+
+    spend("NETFLIX", ("2026-08-31", 7000), ("2026-10-01", 7000), ("2026-10-30", 7000), ("2026-12-01", 7000))
+    spend("GYM WITH A MISSED MONTH", ("2026-08-10", 20000), ("2026-09-10", 20000), ("2026-11-10", 20000), ("2026-12-10", 20000))
+    # Same price every time, but several times a month or whenever it is needed: that is shopping.
+    spend("NNPC FUEL", *[(f"2026-{m}-{d}", 20000) for m in ("10", "11", "12") for d in ("03", "12", "21")])
+    spend("UBER TRIP", ("2026-07-14", 5000), ("2026-08-18", 5000), ("2026-12-20", 5000))
+    # Stopped in October, so it costs nothing from here on.
+    spend("OLD MAGAZINE", ("2026-08-05", 3000), ("2026-09-05", 3000), ("2026-10-05", 3000))
+    spend("SMS ALERT", ("2026-10-05", 100), ("2026-11-05", 100), ("2026-12-05", 100), channel="BANK_FEE")
+    data = c.get("/v1/recurring", headers=h).json()
+    assert {r["merchant"] for r in data["recurring"]} == {"NETFLIX", "GYM WITH A MISSED MONTH"}
+    assert data["yearly_total_ngn"] == 12 * 27000
 
 
 def test_bank_charges_by_kind(make_client):
