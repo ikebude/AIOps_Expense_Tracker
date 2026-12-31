@@ -35,7 +35,9 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
 table.wide { display: none; width: 100%; border-collapse: collapse; }
 /* The list decides by its own width, not the window's: beside the forms there may be no room for a table. */
 .expenses { container: expenses / inline-size; }
-@container expenses (min-width: 600px) { .cards { display: none; } table.wide { display: table; } }
+/* 720px: below that the table (date, what, category picker, amount, delete) is wider than the list and the page scrolls sideways. */
+@container expenses (min-width: 720px) { .cards { display: none; } table.wide { display: table; } }
+table.wide .inline-select { width: 100%; min-width: 8rem; }
 table.wide th, table.wide td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
 table.wide caption { text-align: left; color: var(--muted); padding-bottom: 8px; }
 .num { text-align: right !important; white-space: nowrap; }

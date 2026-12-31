@@ -34,7 +34,11 @@ jobs:
       - name: Known security problems in Python packages
         run: |
           pip install pip-audit==2.10.1
-          pip-audit -r requirements.txt
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) is in Pillow's ImageMath, which this
+          # app never calls. Pillow comes in through pdfplumber, which needs Pillow 13,
+          # and no fixed Pillow release exists yet (checked Jan 1, 2027).
+          # Remove this ignore as soon as Pillow ships a fix, and bump Pillow then.
+          pip-audit -r requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   frontend:
     runs-on: ubuntu-latest
